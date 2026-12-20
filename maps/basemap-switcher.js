@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.8: full screen in the Tools menu; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.9: PNG/PDF download in the Tools menu; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -40,6 +40,9 @@
 
   // --- Elevation tiles (open Terrarium format, AWS) used for the elevation and profile tools ---
   var TERRARIUM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+
+  // --- PDF library for the Download PDF item (loaded only when used) ---
+  var JSPDF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
 
   // --- Analysis library (loaded only when you press Analyze) ---
   var TURF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/Turf.js/6.5.0/turf.min.js';
@@ -207,6 +210,11 @@
       'background:var(--bms-bg2);border:1px solid var(--bms-line);border-radius:6px;}' +
       '.bms-panel-btns button:hover{border-color:var(--bms-accent);color:var(--bms-accent-text);}' +
       '.bms-res{margin-top:6px;padding-top:6px;border-top:1px dashed var(--bms-line);}' +
+
+      // ---- hide controls while the map is captured for download ----
+      '.bms-capturing .leaflet-control-layers,.bms-capturing .bms-tools,.bms-capturing .bms-panel,' +
+      '.bms-capturing .bms-notice,.bms-capturing .bms-swipe{visibility:hidden!important;}' +
+      '.bms-tools-menu button.bms-first-dl{border-top:2px solid var(--bms-line);}' +
 
       // ---- full screen ----
       '.leaflet-container:fullscreen,.leaflet-container:-webkit-full-screen{width:100%!important;height:100%!important;}' +
@@ -407,6 +415,7 @@
     function showNotice(text, ms) {
       if (!notice) {
         notice = document.createElement('div');
+        notice.className = 'bms-notice';
         notice.style.cssText =
           'position:absolute;left:50%;bottom:28px;transform:translateX(-50%);' +
           'z-index:1100;background:rgba(0,0,0,0.78);color:#fff;max-width:80%;' +
@@ -1030,7 +1039,7 @@
 
         var toggle = toolsToggle = L.DomUtil.create('button', 'bms-tools-toggle', c);
         toggle.type = 'button';
-        toggle.title = 'Tools: measure, elevation, compare, full screen';
+        toggle.title = 'Tools: measure, elevation, compare, full screen, download';
         toggle.setAttribute('aria-label', 'Tools');
         toggle.setAttribute('aria-expanded', 'false');
         toggle.innerHTML =
@@ -1118,12 +1127,131 @@
         document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && pseudoFs) pseudoOff(); });
         fsRefresh();
 
+        // ---- download the map as PNG / PDF (uses map-export.js) with a title + date strip ----
+        function exportTitle() { return document.title || 'Vaigai Valley Map Plate'; }
+        function exportFileName() { return exportTitle().replace(/[^\w\-]+/g, '_').replace(/_+/g, '_').slice(0, 80); }
+        function currentBasemapName() {
+          var found = '';
+          Object.keys(baseRegistry).forEach(function (k) { if (!found && map.hasLayer(baseRegistry[k])) found = k; });
+          return found;
+        }
+
+        function addTitleStrip(mapCanvas) {
+          var cssW = container.getBoundingClientRect().width || mapCanvas.width;
+          var k = mapCanvas.width / cssW;                      // device-pixel scale of the capture
+          var stripH = Math.round(58 * k);
+          var out = document.createElement('canvas');
+          out.width = mapCanvas.width;
+          out.height = mapCanvas.height + stripH;
+          var ctx = out.getContext('2d');
+          var pad = Math.round(18 * k);
+          var rule = Math.max(2, Math.round(3 * k));
+
+          ctx.fillStyle = '#0f2740';
+          ctx.fillRect(0, 0, out.width, stripH);
+          ctx.fillStyle = '#c99b53';
+          ctx.fillRect(0, stripH - rule, out.width, rule);
+          ctx.textBaseline = 'middle';
+
+          // date, right-aligned
+          var date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+          ctx.textAlign = 'right';
+          ctx.fillStyle = '#e8d3a8';
+          ctx.font = Math.round(14 * k) + 'px Arial, Helvetica, sans-serif';
+          ctx.fillText(date, out.width - pad, stripH * 0.45);
+          var dateW = ctx.measureText(date).width;
+
+          // title, left-aligned (shortened if too long)
+          var title = exportTitle();
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold ' + Math.round(20 * k) + 'px Arial, Helvetica, sans-serif';
+          var maxW = out.width - pad * 3 - dateW;
+          while (title.length > 4 && ctx.measureText(title).width > maxW) title = title.slice(0, -2);
+          if (title !== exportTitle()) title = title.replace(/\s+$/, '') + '…';
+          ctx.fillText(title, pad, stripH * 0.40);
+
+          // basemap name under the title
+          var base = currentBasemapName();
+          if (base) {
+            ctx.fillStyle = '#9fb7c9';
+            ctx.font = Math.round(12 * k) + 'px Arial, Helvetica, sans-serif';
+            ctx.fillText('Basemap: ' + base, pad, stripH * 0.74);
+          }
+
+          ctx.drawImage(mapCanvas, 0, stripH);
+          return out;
+        }
+
+        function saveCanvasPng(canvas) {
+          var a = document.createElement('a');
+          a.download = exportFileName() + '_map.png';
+          a.href = canvas.toDataURL('image/png');
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        }
+
+        function saveCanvasPdf(canvas) {
+          return loadScript(JSPDF_URL).then(function () {
+            var jsPDF = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
+            if (!jsPDF) throw new Error('jsPDF not available');
+            var pdf = new jsPDF({ orientation: canvas.width >= canvas.height ? 'landscape' : 'portrait', unit: 'mm', format: 'a3' });
+            var pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight(), m = 8;
+            var r = Math.min((pw - 2 * m) / canvas.width, (ph - 2 * m) / canvas.height);
+            var w = canvas.width * r, h = canvas.height * r;
+            pdf.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', (pw - w) / 2, (ph - h) / 2, w, h);   // JPEG keeps imagery PDFs small
+            pdf.save(exportFileName() + '_map.pdf');
+          });
+        }
+
+        var exporting = false;
+        function runExport(kind) {
+          var api = window.VaigaiMapExport;
+          if (!api || !api.capture) {
+            showNotice('Download is unavailable: map-export.js is not loaded on this page.', 6000);
+            return;
+          }
+          if (exporting) return;
+          exporting = true;
+          L.DomUtil.addClass(container, 'bms-capturing');
+          showNotice('Preparing the map image…', 20000);
+          api.capture().then(function (cv) {
+            L.DomUtil.removeClass(container, 'bms-capturing');
+            return cv;
+          }, function (err) {
+            L.DomUtil.removeClass(container, 'bms-capturing');
+            throw err;
+          }).then(function (cv) {
+            var out = addTitleStrip(cv);
+            if (kind === 'png') saveCanvasPng(out); else return saveCanvasPdf(out);
+          }).then(function () {
+            showNotice('Download started.', 2500);
+          }).catch(function (err) {
+            console.error('[basemap-switcher] export failed:', err);
+            showNotice('Could not download the map' + (err && err.message ? ' (' + err.message + ')' : '') +
+              '. A basemap that blocks cross-origin capture can cause this; try another basemap.', 8000);
+          }).then(function () { exporting = false; });
+        }
+
+        var dlPng = L.DomUtil.create('button', 'bms-first-dl', menu);
+        dlPng.type = 'button';
+        dlPng.title = 'Download the map as a PNG image, with a title and date strip';
+        dlPng.innerHTML = icon('<path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/>') + '<span>Download PNG</span>';
+        dlPng.onclick = function () { closeMenu(); runExport('png'); };
+
+        var dlPdf = L.DomUtil.create('button', '', menu);
+        dlPdf.type = 'button';
+        dlPdf.title = 'Download the map as an A3 PDF, with a title and date strip';
+        dlPdf.innerHTML = icon('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>') + '<span>Download PDF</span>';
+        dlPdf.onclick = function () { closeMenu(); runExport('pdf'); };
+
         return c;
       }
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.8)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.9)');
   }
 
   function start() {
