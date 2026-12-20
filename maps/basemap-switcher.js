@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.10: Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.11: Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -40,6 +40,12 @@
 
   // --- Elevation tiles (open Terrarium format, AWS) used for the elevation and profile tools ---
   var TERRARIUM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+
+  // --- map-export.js (used by Download PNG / PDF) ---
+  // Leave empty to auto-find it: first in the same folder as this script, then next to the page.
+  // Or set an explicit path/URL, e.g. '../js/map-export.js'
+  var MAP_EXPORT_URL = '';
+  var SELF_SRC = (document.currentScript && document.currentScript.src) || '';
 
   // --- PDF library for the Download PDF item (loaded only when used) ---
   var JSPDF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
@@ -1212,18 +1218,46 @@
           });
         }
 
+        // Find map-export.js if the page has not loaded it yet
+        function exportCandidates() {
+          var list = [];
+          if (MAP_EXPORT_URL) list.push(MAP_EXPORT_URL);
+          if (SELF_SRC) list.push(SELF_SRC.replace(/[^\/?#]*([?#].*)?$/, 'map-export.js'));
+          list.push('map-export.js', '../map-export.js', 'js/map-export.js', '../js/map-export.js');
+          return list.filter(function (u, i) { return u && list.indexOf(u) === i; });
+        }
+
+        function ensureExporter() {
+          if (window.VaigaiMapExport && window.VaigaiMapExport.capture) return Promise.resolve(window.VaigaiMapExport);
+          // The menu is the export UI here: keep map-export.js from adding its own sidebar buttons
+          if (window.__VAIGAI_MAP_EXPORT_NO_UI__ === undefined) window.__VAIGAI_MAP_EXPORT_NO_UI__ = true;
+          var urls = exportCandidates();
+          var chain = Promise.reject(new Error('start'));
+          urls.forEach(function (u) {
+            chain = chain.catch(function () {
+              if (window.VaigaiMapExport && window.VaigaiMapExport.capture) return;
+              return loadScript(u);
+            });
+          });
+          return chain.then(function () {
+            if (!(window.VaigaiMapExport && window.VaigaiMapExport.capture)) throw new Error('map-export.js loaded but did not start');
+            return window.VaigaiMapExport;
+          }, function () {
+            var e = new Error('map-export.js was not found');
+            e.code = 'noexport';
+            throw e;
+          });
+        }
+
         var exporting = false;
         function runExport(kind) {
-          var api = window.VaigaiMapExport;
-          if (!api || !api.capture) {
-            showNotice('Download is unavailable: map-export.js is not loaded on this page.', 6000);
-            return;
-          }
           if (exporting) return;
           exporting = true;
-          L.DomUtil.addClass(container, 'bms-capturing');
           showNotice('Preparing the map image…', 20000);
-          api.capture().then(function (cv) {
+          ensureExporter().then(function (api) {
+            L.DomUtil.addClass(container, 'bms-capturing');
+            return api.capture();
+          }).then(function (cv) {
             L.DomUtil.removeClass(container, 'bms-capturing');
             return cv;
           }, function (err) {
@@ -1236,6 +1270,11 @@
             showNotice('Download started.', 2500);
           }).catch(function (err) {
             console.error('[basemap-switcher] export failed:', err);
+            if (err && err.code === 'noexport') {
+              showNotice('Download needs map-export.js, which could not be found. Put it in the same folder as this script, ' +
+                'or set MAP_EXPORT_URL at the top of basemap-switcher.js.', 9000);
+              return;
+            }
             showNotice('Could not download the map' + (err && err.message ? ' (' + err.message + ')' : '') +
               '. A basemap that blocks cross-origin capture can cause this; try another basemap.', 8000);
           }).then(function () { exporting = false; });
@@ -1258,7 +1297,7 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.10)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.11)');
   }
 
   function start() {
