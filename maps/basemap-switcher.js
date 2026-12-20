@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.4: basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.5: dark theme; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -30,10 +30,13 @@
   var SENTINEL_MAX_ZOOM = 14;
   var SENTINEL_YEARS = [2016, 2018, 2020, 2022, 2024];
 
-  // --- NASA GIBS MODIS true colour ---
-  // Today's image is processed through the day, so the undated "latest" tile is
-  // often black over large areas. Use a daily image a few days old instead.
-  var MODIS_DAYS_BACK = 3;
+  // --- NASA GIBS daily true colour ---
+  // Terra/MODIS stopped collecting new data on 1 Dec 2026 (black tiles after that),
+  // so this uses NOAA-20 / VIIRS. Fallbacks if needed: VIIRS_NOAA21_CorrectedReflectance_TrueColor
+  // or VIIRS_SNPP_CorrectedReflectance_TrueColor.
+  var GIBS_LAYER = 'VIIRS_NOAA20_CorrectedReflectance_TrueColor';
+  // Today's image is still being processed, so use a daily image a couple of days old.
+  var GIBS_DAYS_BACK = 2;
 
   // --- Elevation tiles (open Terrarium format, AWS) used for the elevation and profile tools ---
   var TERRARIUM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
@@ -68,6 +71,11 @@
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
+  }
+
+  function icon(paths) {
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
   }
 
   function safeHttpUrl(u) {
@@ -136,29 +144,69 @@
   }
 
   function injectCss() {
+    var layersIcon = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e6edf3' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 8 12 13l9.5-5z'/%3E%3Cpath d='m2.5 12.5 9.5 5 9.5-5'/%3E%3Cpath d='m2.5 16.5 9.5 5 9.5-5' opacity='.6'/%3E%3C/svg%3E\")";
     var css =
-      '.leaflet-control-layers-list{max-height:62vh;overflow-y:auto;}' +
-      '.bms-purpose{display:block;font-size:11px;font-style:italic;color:#666;line-height:1.3;}' +
-      '.bms-group{font:bold 11px sans-serif;color:#fff;background:#546e7a;padding:3px 8px;margin:6px -10px 4px -6px;}' +
-      '.bms-tools{display:flex;flex-direction:column;background:#fff;}' +
-      '.bms-tools button{font:12px/1.2 sans-serif;padding:6px 8px;border:0;border-bottom:1px solid #ccc;' +
-      'background:#fff;color:#222;cursor:pointer;text-align:left;min-width:64px;}' +
+      // ---- palette ----
+      ':root{--bms-bg:#1b222a;--bms-bg2:#252e38;--bms-line:#33414e;--bms-text:#e6edf3;--bms-mute:#8b98a5;--bms-accent:#f5a524;}' +
+
+      // ---- layers control (the icon and the list) ----
+      '.leaflet-control-layers,.leaflet-touch .leaflet-control-layers{background:var(--bms-bg);color:var(--bms-text);' +
+      'border:1px solid var(--bms-line);border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.45);font:12.5px/1.35 system-ui,sans-serif;}' +
+      '.leaflet-control-layers .leaflet-control-layers-toggle,.leaflet-retina .leaflet-control-layers .leaflet-control-layers-toggle{' +
+      'width:36px;height:36px;border-radius:9px;background-color:var(--bms-bg);background-image:' + layersIcon + ';background-size:20px 20px;' +
+      'background-repeat:no-repeat;background-position:center;transition:background-color .15s;}' +
+      '.leaflet-control-layers .leaflet-control-layers-toggle:hover{background-color:var(--bms-bg2);}' +
+      '.leaflet-control-layers-expanded{padding:6px 10px 8px 6px;}' +
+      '.leaflet-control-layers-list{max-height:62vh;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#46586a transparent;}' +
+      '.leaflet-control-layers-separator{border-top:1px solid var(--bms-line);}' +
+      '.leaflet-control-layers label{display:block;margin:1px 0;padding:4px 8px;border-radius:6px;cursor:pointer;}' +
+      '.leaflet-control-layers label:hover{background:var(--bms-bg2);}' +
+      '.leaflet-control-layers label:has(input:checked){background:rgba(245,165,36,.14);color:#ffd48a;}' +
+      '.leaflet-control-layers-selector{accent-color:var(--bms-accent);}' +
+      '.bms-purpose{display:block;margin-left:20px;font-size:11px;font-style:normal;color:var(--bms-mute);line-height:1.3;}' +
+      '.bms-group{font:600 10.5px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#9fb1c1;' +
+      'background:var(--bms-bg2);border-left:3px solid var(--bms-accent);padding:5px 8px;margin:8px 0 4px -6px;white-space:normal;line-height:1.3;border-radius:0 5px 5px 0;}' +
+
+      // ---- zoom buttons to match ----
+      ".leaflet-bar:not(.bms-tools),.leaflet-touch .leaflet-bar:not(.bms-tools){border:1px solid var(--bms-line);border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.45);overflow:hidden;}" +
+      ".leaflet-bar:not(.bms-tools) a,.leaflet-bar:not(.bms-tools) a:hover{background-color:var(--bms-bg);color:var(--bms-text);border-bottom:1px solid var(--bms-line);}" +
+      ".leaflet-bar:not(.bms-tools) a:hover{background-color:var(--bms-bg2);}" +
+      ".leaflet-bar:not(.bms-tools) a.leaflet-disabled{background-color:var(--bms-bg);color:#55616d;}" +
+
+      // ---- toolbar ----
+      '.bms-tools{display:flex;flex-direction:column;background:var(--bms-bg);border:1px solid var(--bms-line)!important;' +
+      'border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.45);overflow:hidden;}' +
+      '.bms-tools button{display:flex;align-items:center;gap:8px;font:500 12.5px/1 system-ui,sans-serif;padding:9px 12px 9px 10px;' +
+      'border:0;border-bottom:1px solid var(--bms-line);border-left:3px solid transparent;background:transparent;color:var(--bms-text);' +
+      'cursor:pointer;text-align:left;min-width:104px;transition:background .15s,color .15s;}' +
+      '.bms-tools button svg{flex:none;opacity:.9;}' +
       '.bms-tools button:last-child{border-bottom:0;}' +
-      '.bms-tools button:hover{background:#f0f0f0;}' +
-      '.bms-tools button.bms-on{background:#ffe0b2;font-weight:bold;}' +
+      '.bms-tools button:hover{background:var(--bms-bg2);}' +
+      '.bms-tools button.bms-on{background:rgba(245,165,36,.16);color:#ffd48a;border-left-color:var(--bms-accent);}' +
+      '.bms-tools button:focus-visible{outline:2px solid var(--bms-accent);outline-offset:-2px;}' +
+
+      // ---- tool panel (measure, elevation, swipe) ----
       '.bms-panel{position:absolute;left:10px;bottom:30px;z-index:1000;width:300px;max-width:calc(100% - 90px);' +
-      'background:rgba(255,255,255,.96);border-radius:6px;box-shadow:0 1px 6px rgba(0,0,0,.4);' +
-      'font:12px/1.45 sans-serif;color:#222;}' +
-      '.bms-panel-title{font-weight:bold;padding:6px 10px;border-bottom:1px solid #ddd;}' +
-      '.bms-panel-body{padding:8px 10px;max-height:40vh;overflow-y:auto;}' +
-      '.bms-panel-body select,.bms-panel-body input{font:12px sans-serif;max-width:100%;}' +
-      '.bms-panel-btns{display:flex;flex-wrap:wrap;gap:4px;padding:6px 10px;border-top:1px solid #ddd;}' +
-      '.bms-panel-btns button{font:12px sans-serif;padding:3px 8px;cursor:pointer;}' +
-      '.bms-res{margin-top:6px;padding-top:6px;border-top:1px dashed #ccc;}' +
+      'background:rgba(27,34,42,.97);color:var(--bms-text);border:1px solid var(--bms-line);border-radius:10px;' +
+      'box-shadow:0 4px 14px rgba(0,0,0,.5);font:12.5px/1.5 system-ui,sans-serif;}' +
+      '.bms-panel-title{font-weight:600;padding:8px 12px;border-bottom:1px solid var(--bms-line);border-left:3px solid var(--bms-accent);' +
+      'border-radius:10px 10px 0 0;}' +
+      '.bms-panel-body{padding:9px 12px;max-height:40vh;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#46586a transparent;}' +
+      '.bms-panel-body b{color:#fff;}' +
+      '.bms-panel-body small{color:var(--bms-mute);}' +
+      '.bms-panel-body select,.bms-panel-body input{font:12.5px system-ui,sans-serif;max-width:100%;background:var(--bms-bg2);' +
+      'color:var(--bms-text);border:1px solid var(--bms-line);border-radius:5px;padding:3px 6px;}' +
+      '.bms-panel-btns{display:flex;flex-wrap:wrap;gap:6px;padding:8px 12px;border-top:1px solid var(--bms-line);}' +
+      '.bms-panel-btns button{font:500 12px system-ui,sans-serif;padding:4px 11px;cursor:pointer;color:var(--bms-text);' +
+      'background:var(--bms-bg2);border:1px solid var(--bms-line);border-radius:6px;}' +
+      '.bms-panel-btns button:hover{border-color:var(--bms-accent);color:#ffd48a;}' +
+      '.bms-res{margin-top:6px;padding-top:6px;border-top:1px dashed var(--bms-line);}' +
+
+      // ---- swipe handle ----
       '.bms-swipe{position:absolute;top:0;bottom:0;width:4px;margin-left:-2px;background:#fff;' +
       'box-shadow:0 0 4px rgba(0,0,0,.6);z-index:1000;cursor:ew-resize;touch-action:none;}' +
       '.bms-swipe:after{content:"\\21C6";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);' +
-      'width:30px;height:30px;line-height:30px;text-align:center;border-radius:50%;background:#fff;' +
+      'width:30px;height:30px;line-height:30px;text-align:center;border-radius:50%;background:var(--bms-bg);color:var(--bms-text);' +
       'box-shadow:0 0 4px rgba(0,0,0,.6);font-size:16px;}';
     var st = document.createElement('style');
     st.textContent = css;
@@ -415,14 +463,14 @@
       { attribution: 'Map data: © OpenStreetMap contributors, SRTM | Style: © OpenTopoMap (CC-BY-SA)', maxZoom: 17 }
     ), 'Contours and terrain form');
 
-    var modisDate = new Date(Date.now() - MODIS_DAYS_BACK * 86400000).toISOString().slice(0, 10);
+    var gibsDate = new Date(Date.now() - GIBS_DAYS_BACK * 86400000).toISOString().slice(0, 10);
     var gibsTrue = tile(
-      'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/' +
-        modisDate + '/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg',
-      { attribution: 'Imagery: NASA GIBS / EOSDIS (MODIS Terra, ' + modisDate + ')', maxZoom: 18, maxNativeZoom: 9 }
+      'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/' + GIBS_LAYER + '/default/' +
+        gibsDate + '/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg',
+      { attribution: 'Imagery: NASA GIBS / EOSDIS (NOAA-20 VIIRS, ' + gibsDate + ')', maxZoom: 18, maxNativeZoom: 9 }
     );
-    warnOnce(gibsTrue, 'NASA MODIS true colour');
-    addBase('NASA MODIS true colour', gibsTrue, 'Regional landscape context');
+    warnOnce(gibsTrue, 'NASA VIIRS true colour');
+    addBase('NASA VIIRS true colour', gibsTrue, 'Regional landscape context');
 
     var sentinelLayers = [];
     SENTINEL_YEARS.forEach(function (yr) {
@@ -686,7 +734,7 @@
           prev = v;
         });
         setResult(
-          '<canvas id="bms-prof" width="270" height="110" style="width:100%;background:#fafafa;border:1px solid #ddd"></canvas>' +
+          '<canvas id="bms-prof" width="270" height="110" style="width:100%;background:#121820;border:1px solid #33414e;border-radius:6px"></canvas>' +
           '<br>Min <b>' + Math.round(min) + ' m</b>, max <b>' + Math.round(max) + ' m</b>, ' +
           'gain <b>' + Math.round(gain) + ' m</b>, loss <b>' + Math.round(loss) + ' m</b> over ' + fmtDist(total) +
           '<br><small>Approximate, from open DEM tiles; small gain/loss values are noise.</small>');
@@ -702,9 +750,9 @@
         });
         ctx.lineTo(W - pad, H - pad);
         ctx.closePath();
-        ctx.fillStyle = 'rgba(46,125,50,.35)';
+        ctx.fillStyle = 'rgba(74,222,128,.28)';
         ctx.fill();
-        ctx.strokeStyle = '#2e7d32';
+        ctx.strokeStyle = '#4ade80';
         ctx.lineWidth = 1.5;
         ctx.stroke();
       });
@@ -967,15 +1015,20 @@
         var c = L.DomUtil.create('div', 'leaflet-bar bms-tools');
         L.DomEvent.disableClickPropagation(c);
         [
-          ['line', 'Distance', function () { startMode('line'); }, 'Measure distance along a line'],
-          ['area', 'Area', function () { startMode('area'); }, 'Measure area and perimeter of a polygon'],
-          ['elev', 'Elevation', function () { startMode('elev'); }, 'Click the map to read ground elevation'],
-          ['profile', 'Profile', function () { startMode('profile'); }, 'Draw a line and get its elevation profile'],
-          ['swipe', 'Swipe', startSwipe, 'Compare two imagery layers side by side']
+          ['line', 'Distance', function () { startMode('line'); }, 'Measure distance along a line',
+            icon('<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M6.6 16.4 17.4 7.6"/>')],
+          ['area', 'Area', function () { startMode('area'); }, 'Measure area and perimeter of a polygon',
+            icon('<path d="M4 8l7-4 9 5-2 10-11 1z" fill="currentColor" fill-opacity=".18"/>')],
+          ['elev', 'Elevation', function () { startMode('elev'); }, 'Click the map to read ground elevation',
+            icon('<path d="M3 20l6-11 4 7 3-4 5 8z" fill="currentColor" fill-opacity=".18"/>')],
+          ['profile', 'Profile', function () { startMode('profile'); }, 'Draw a line and get its elevation profile',
+            icon('<path d="M3 20h18"/><path d="M4 16l4-5 4 3 4-7 4 4"/>')],
+          ['swipe', 'Swipe', startSwipe, 'Compare two imagery layers side by side',
+            icon('<path d="M12 3v18"/><path d="M8 8l-4 4 4 4"/><path d="M16 8l4 4-4 4"/>')]
         ].forEach(function (t) {
           var b = L.DomUtil.create('button', '', c);
           b.type = 'button';
-          b.textContent = t[1];
+          b.innerHTML = t[4] + '<span>' + t[1] + '</span>';
           b.title = t[3];
           b.onclick = t[2];
           toolButtons[t[0]] = b;
@@ -985,7 +1038,7 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.4)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.5)');
   }
 
   function start() {
