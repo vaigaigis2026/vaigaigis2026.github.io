@@ -1,11 +1,10 @@
 /**
- * basemap-switcher.js  (v3.2: optimized tiles, terrain rendering and service configuration)
+ * basemap-switcher.js  (v3.3: lightweight basemaps and year-wise imagery comparison)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
- * Adds extra basemaps, overlays and analysis tools to whatever
+ * Adds basemaps and year-wise imagery comparison to whatever
  * Leaflet map already exists in the plate. No API keys needed.
- * Nothing heavy loads until the plate is visible, and every overlay
- * is OFF by default (it only requests tiles when you switch it on).
+ * Only the selected basemap requests tiles; analytical overlays are disabled.
  */
 (function () {
   'use strict';
@@ -686,262 +685,11 @@
       addBase('Sentinel-2 cloudless ' + yr, s2, 'Land cover in ' + yr, GRP_S2);
     });
 
-    // ---------------- Overlays: terrain ----------------
-    addOverlay('Hillshade', tile(
-      'https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}',
-      { attribution: 'Hillshade: Esri, USGS, NOAA', maxZoom: 18, maxNativeZoom: 15, opacity: 0.5 }
-    ), 'Reveals mounds and terraces');
-
-    var terrAttr = 'Slope/aspect computed in the browser from Terrarium elevation tiles (SRTM/NASADEM via Mapzen/AWS)';
-    addOverlay('Slope — open DEM', makeTerrainLayer('slope', terrAttr), 'Steepness affecting settlement choice');
-    addOverlay('Aspect — open DEM', makeTerrainLayer('aspect', terrAttr), 'Direction sites face');
-
-    // ---------------- Overlays: geology ----------------
-    var geology = tile('https://tiles.macrostrat.org/carto/{z}/{x}/{y}.png', {
-      attribution: 'Geology: Macrostrat (CC BY 4.0)', maxZoom: 18, opacity: 0.6
-    });
-    warnOnce(geology, 'Macrostrat geology');
-    addOverlay('Geology — Macrostrat', geology, 'Rock types, raw materials');
-
-    if (GSI_WMS_URL && GSI_LAYER) {
-      var gsi = wms(GSI_WMS_URL, {
-        layers: GSI_LAYER, format: 'image/png', transparent: true, version: '1.1.1',
-        attribution: 'Geology: Geological Survey of India (Bhukosh)', opacity: 0.6
-      });
-      warnOnce(gsi, 'GSI Bhukosh geology');
-      addOverlay('Geology 1:50K — GSI Bhukosh', gsi, 'Detailed local rock units');
-    }
-
-    // ---------------- Overlays: water ----------------
-    var gebco = wms('https://wms.gebco.net/mapserv?', {
-      layers: 'GEBCO_Latest', format: 'image/png', transparent: true, version: '1.1.1',
-      attribution: 'Bathymetry: GEBCO', opacity: 0.6
-    });
-    warnOnce(gebco, 'GEBCO bathymetry');
-    addOverlay('Bathymetry — GEBCO', gebco, 'Ancient shorelines and shelf');
-
-    var gswOcc = tile('https://storage.googleapis.com/global-surface-water/maptiles/occurrence/{z}/{x}/{y}.png', {
-      attribution: 'Surface water: EC JRC / Google', maxZoom: 18, maxNativeZoom: 13, opacity: 0.8
-    });
-    var gswSea = tile('https://storage.googleapis.com/global-surface-water/maptiles/seasonality/{z}/{x}/{y}.png', {
-      attribution: 'Surface water: EC JRC / Google', maxZoom: 18, maxNativeZoom: 13, opacity: 0.8
-    });
-    warnOnce(gswOcc, 'JRC surface water occurrence');
-    warnOnce(gswSea, 'JRC surface water seasonality');
-    addOverlay('Surface water occurrence — JRC', gswOcc, 'Tanks, wetlands, palaeochannels');
-    addOverlay('Surface water seasonality — JRC', gswSea, 'Seasonal versus permanent water');
-
-    // ---------------- Overlays: soil (ISRIC SoilGrids, 0-5 cm) ----------------
-    [
-      ['phh2o', 'Soil pH', 'phh2o_0-5cm_mean', 'Soil chemistry for farming'],
-      ['clay', 'Soil clay content', 'clay_0-5cm_mean', 'Soil texture, water retention'],
-      ['sand', 'Soil sand content', 'sand_0-5cm_mean', 'Light soils, easy tillage'],
-      ['soc', 'Soil organic carbon', 'soc_0-5cm_mean', 'Soil fertility indicator']
-    ].forEach(function (s) {
-      var sg = wms('https://maps.isric.org/mapserv/' + s[0], {
-        layers: s[2], format: 'image/png', transparent: true, version: '1.1.1',
-        attribution: 'Soil: ISRIC SoilGrids (CC BY 4.0)', opacity: 0.7
-      });
-      warnOnce(sg, s[1] + ' (SoilGrids)');
-      addOverlay(s[1] + ' — SoilGrids', sg, s[3]);
-    });
-
-    // ---------------- Overlays: land cover / vegetation / settlement ----------------
-    var worldCover = wms('https://services.terrascope.be/wms/v2', {
-      layers: 'WORLDCOVER_2021_MAP', format: 'image/png', transparent: true, version: '1.1.1',
-      attribution: 'Land cover: ESA WorldCover 2021 (CC BY 4.0)', opacity: 0.7
-    });
-    warnOnce(worldCover, 'ESA WorldCover');
-    addOverlay('Land cover 10 m — ESA WorldCover', worldCover, 'Present land cover detail');
-
-    if (BHUVAN_WMS_URL && BHUVAN_LULC_LAYER) {
-      var bhuvanLulc = wms(BHUVAN_WMS_URL, {
-        layers: BHUVAN_LULC_LAYER, format: 'image/png', transparent: true, version: '1.1.1',
-        attribution: 'LULC 50K: Bhuvan, ISRO/NRSC', opacity: 0.7
-      });
-      warnOnce(bhuvanLulc, 'Bhuvan LULC (' + BHUVAN_LULC_LAYER + ')');
-      addOverlay('Land use 50K — Bhuvan', bhuvanLulc, 'Indian land-use classes');
-    }
-
-    var ndvi = tile(
-      'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_NDVI_8Day/default/GoogleMapsCompatible_Level9/{z}/{y}/{x}.png',
-      { attribution: 'NDVI: NASA GIBS / EOSDIS (MODIS Terra)', maxZoom: 16, maxNativeZoom: 9, opacity: 0.7 }
-    );
-    warnOnce(ndvi, 'NASA MODIS NDVI');
-    addOverlay('Vegetation NDVI — NASA MODIS', ndvi, 'Seasonal vegetation greenness');
-
-    if (GHSL_WMS_URL && GHSL_LAYER) {
-      var ghsl = wms(GHSL_WMS_URL, {
-        layers: GHSL_LAYER, format: 'image/png', transparent: true, version: '1.1.1',
-        attribution: 'Built-up: GHSL, European Commission JRC', opacity: 0.7
-      });
-      warnOnce(ghsl, 'GHSL built-up (' + GHSL_LAYER + ')');
-      addOverlay('Built-up surface — GHSL', ghsl, 'Modern urban encroachment');
-    }
-
-    ALLMAPS.forEach(function (am) {
-      if (!am || !am.id || am.id.indexOf('PASTE') === 0) return;
-      var hm = tile('https://allmaps.xyz/maps/' + am.id + '/{z}/{x}/{y}.png', {
-        attribution: 'Historical map via Allmaps', maxZoom: 18, opacity: 0.8
-      });
-      warnOnce(hm, 'Allmaps ' + am.name);
-      addOverlay('Historic map: ' + am.name, hm, 'Old maps, vanished features');
-    });
-
-    // ---------------- Overlays: live heritage data ----------------
-    function liveLayer(opts) {
-      var group = L.layerGroup();
-      var lastBounds = null, timer = null, ctrl = null, active = false;
-
-      function clear() { group.clearLayers(); lastBounds = null; }
-
-      function refresh() {
-        if (!active) return;
-        if (map.getZoom() < opts.minZoom) {
-          clear();
-          showNotice('Zoom in to level ' + opts.minZoom + ' or closer to load: ' + opts.label);
-          return;
-        }
-        var b = map.getBounds();
-        if (lastBounds && lastBounds.contains(b)) return;
-        var fb = b.pad(0.25);
-        if (ctrl && ctrl.abort) ctrl.abort();
-        ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
-        showNotice('Loading ' + opts.label + '...', 2500);
-        opts.fetcher(fb, ctrl ? ctrl.signal : undefined).then(function (items) {
-          if (!active) return;
-          group.clearLayers();
-          items.forEach(function (it) {
-            var m = L.circleMarker([it.lat, it.lng], {
-              radius: 5, weight: 1.5, color: '#fff', fillColor: opts.color, fillOpacity: 0.95
-            });
-            m._bmsOwn = true;
-            m.bindPopup(it.html);
-            group.addLayer(m);
-          });
-          lastBounds = fb;
-          showNotice(items.length + ' ' + opts.label + ' loaded' + (items.length >= opts.limit ? ' (limit reached, zoom in for more)' : ''));
-        }).catch(function (err) {
-          if (err && err.name === 'AbortError') return;
-          console.warn('[basemap-switcher] ' + opts.label + ' failed', err);
-          showNotice('Could not load ' + opts.label + ' (service busy, timed out, or offline).', 5000);
-        });
-      }
-
-      function schedule() { clearTimeout(timer); timer = setTimeout(refresh, 700); }
-
-      group.on('add', function () { active = true; map.on('moveend', schedule); refresh(); });
-      group.on('remove', function () {
-        active = false; map.off('moveend', schedule);
-        if (ctrl && ctrl.abort) ctrl.abort();
-        clear();
-      });
-      return group;
-    }
-
-    function overpass(body, bbox, signal) {
-      var bb = [bbox.getSouth(), bbox.getWest(), bbox.getNorth(), bbox.getEast()].join(',');
-      var q = '[out:json][timeout:20];(' + body.replace(/\{bbox\}/g, '(' + bb + ')') + ');out center 400;';
-      return fetchWithTimeout(OVERPASS_URL + '?data=' + encodeURIComponent(q), { signal: signal }, 12000)
-        .then(function (r) { if (!r.ok) throw new Error('Overpass ' + r.status); return r.json(); })
-        .then(function (j) {
-          var out = [];
-          (j.elements || []).forEach(function (e) {
-            var lat = e.lat != null ? e.lat : (e.center && e.center.lat);
-            var lng = e.lon != null ? e.lon : (e.center && e.center.lon);
-            if (lat == null || lng == null) return;
-            var t = e.tags || {};
-            var kind = t.historic || t.man_made || t.water || t.landuse || t.natural || 'feature';
-            var html = '<b>' + esc(t.name || t['name:en'] || kind) + '</b><br>' + esc(kind) +
-              (t.start_date ? '<br>Date: ' + esc(t.start_date) : '') +
-              (t.heritage_operator ? '<br>Heritage: ' + esc(t.heritage_operator) : '') +
-              '<br><a target="_blank" rel="noopener" href="https://www.openstreetmap.org/' + encodeURIComponent(e.type) + '/' + encodeURIComponent(e.id) + '">OSM ' + esc(e.type) + ' ' + esc(e.id) + '</a>';
-            out.push({ lat: lat, lng: lng, html: html });
-          });
-          return out;
-        });
-    }
-
-    var osmHeritage = liveLayer({
-      label: 'OSM historic sites', minZoom: 11, limit: 400, color: '#8e24aa',
-      fetcher: function (bb, sig) {
-        return overpass('nwr["historic"~"^(archaeological_site|ruins|monument|fort|castle|tomb|city_gate|wayside_shrine|battlefield|heritage)$"]{bbox};', bb, sig);
-      }
-    });
-    var osmWater = liveLayer({
-      label: 'OSM tanks, ponds and wells', minZoom: 12, limit: 400, color: '#039be5',
-      fetcher: function (bb, sig) {
-        return overpass('nwr["natural"="water"]["water"~"^(reservoir|pond|lake|basin)$"]{bbox};' +
-          'nwr["landuse"="reservoir"]{bbox};nwr["man_made"="water_well"]{bbox};', bb, sig);
-      }
-    });
-    var wikiHeritage = liveLayer({
-      label: 'Wikidata heritage monuments', minZoom: 8, limit: 500, color: '#e65100',
-      fetcher: function (bb, sig) {
-        var sparql =
-          'SELECT ?item ?itemLabel ?coord (GROUP_CONCAT(DISTINCT ?dl; separator=", ") AS ?desig) WHERE {' +
-          ' SERVICE wikibase:box { ?item wdt:P625 ?coord .' +
-          ' bd:serviceParam wikibase:cornerSouthWest "Point(' + bb.getWest() + ' ' + bb.getSouth() + ')"^^geo:wktLiteral .' +
-          ' bd:serviceParam wikibase:cornerNorthEast "Point(' + bb.getEast() + ' ' + bb.getNorth() + ')"^^geo:wktLiteral . }' +
-          ' ?item wdt:P1435 ?d .' +
-          ' SERVICE wikibase:label { bd:serviceParam wikibase:language "en". ?item rdfs:label ?itemLabel . ?d rdfs:label ?dl . }' +
-          '} GROUP BY ?item ?itemLabel ?coord LIMIT 500';
-        return fetchWithTimeout(WIKIDATA_SPARQL_URL + '?format=json&query=' + encodeURIComponent(sparql), { signal: sig }, 12000)
-          .then(function (r) { if (!r.ok) throw new Error('Wikidata ' + r.status); return r.json(); })
-          .then(function (j) {
-            var out = [];
-            ((j.results && j.results.bindings) || []).forEach(function (b) {
-              var m = /Point\(([-\d.eE]+) ([-\d.eE]+)\)/.exec(b.coord && b.coord.value);
-              if (!m) return;
-              var href = safeHttpUrl(b.item && b.item.value);
-              out.push({
-                lat: parseFloat(m[2]), lng: parseFloat(m[1]),
-                html: '<b>' + esc(b.itemLabel && b.itemLabel.value) + '</b><br>' +
-                  esc(b.desig && b.desig.value) +
-                  '<br><a target="_blank" rel="noopener" href="' + esc(href) + '">Wikidata entry</a>'
-              });
-            });
-            return out;
-          });
-      }
-    });
-    addOverlay('Heritage sites — OSM, live', osmHeritage, 'Known sites to compare');
-    addOverlay('Tanks, ponds, wells — OSM, live', osmWater, 'Tanks and wells nearby');
-    addOverlay('Protected monuments — Wikidata, live', wikiHeritage, 'Officially protected monuments');
-
-    // ---------------- Overlays: optional local GeoJSON files ----------------
-    LOCAL_LAYERS.forEach(function (cfg) {
-      var holder = L.layerGroup();
-      var loaded = false;
-      holder.on('add', function () {
-        if (loaded) return;
-        loaded = true;
-        fetchWithTimeout(cfg.url, {}, 8000)
-          .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-          .then(function (data) {
-            var gj = L.geoJSON(data, {
-              style: function () { return cfg.style; },
-              onEachFeature: function (f, lyr) {
-                var p = f.properties || {}, rows = [];
-                Object.keys(p).slice(0, 8).forEach(function (k) { rows.push('<b>' + esc(k) + '</b>: ' + esc(p[k])); });
-                if (rows.length) lyr.bindPopup(rows.join('<br>'));
-                lyr._bmsOwn = true;
-                if (cfg.lines) lyr._bmsLines = true;
-              }
-            });
-            holder.addLayer(gj);
-          })
-          .catch(function () {
-            loaded = false;
-            showNotice('File not found: ' + cfg.url + '. Clip the data in QGIS, export as GeoJSON and put it there.', 6000);
-          });
-      });
-      addOverlay(cfg.name, holder, cfg.purpose || 'Local reference layer');
-    });
-
-    // ---------------- Overlays: analysis ----------------
-    addOverlay('Site density heatmap', makeCanvasLayer('heat', showNotice), 'Where sites concentrate');
-    addOverlay('Site clusters', makeCanvasLayer('cluster', showNotice), 'Site counts by area');
+    // ---------------- Analytical overlays disabled ----------------
+    // This lightweight switcher intentionally registers no hillshade, slope,
+    // aspect, geology, hydrology, soil, land-cover, NDVI, live-data, local
+    // GeoJSON, heatmap or cluster overlays. Only basemaps and year-wise
+    // Sentinel-2 / Esri Wayback imagery are retained.
 
     // ---------------- Layers control ----------------
     var GroupedLayers = L.Control.Layers.extend({
@@ -1484,12 +1232,7 @@
         var c = L.DomUtil.create('div', 'leaflet-bar bms-tools');
         L.DomEvent.disableClickPropagation(c);
         [
-          ['swipe', 'Swipe', startSwipe, 'Compare two basemaps side by side'],
-          ['line', 'Line', function () { startMode('line'); }, 'Measure distance'],
-          ['area', 'Area', function () { startMode('area'); }, 'Measure area'],
-          ['profile', 'Profile', function () { startMode('profile'); }, 'Elevation profile along a line'],
-          ['elev', 'Elev', function () { startMode('elev'); }, 'Click the map for elevation'],
-          ['analyze', 'Analyze', openAnalysis, 'Nearest-neighbour, distance to rivers, buffer and count']
+          ['swipe', 'Swipe', startSwipe, 'Compare two imagery layers side by side']
         ].forEach(function (t) {
           var b = L.DomUtil.create('button', '', c);
           b.type = 'button';
@@ -1503,7 +1246,7 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, overlays and tools added (v3.2)');
+    console.log('[basemap-switcher] Lightweight basemaps and imagery comparison added (v3.3)');
   }
 
   function start() {
