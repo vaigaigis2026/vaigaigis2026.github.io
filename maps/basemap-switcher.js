@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.1: performance-tuned + archaeology / spatial-analysis toolkit)
+ * basemap-switcher.js  (v3.2: optimized tiles, terrain rendering and service configuration)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds extra basemaps, overlays and analysis tools to whatever
@@ -10,15 +10,14 @@
 (function () {
   'use strict';
 
-  // Prevent double-injection
-  if (window.__VAIGAI_BASEMAP_SWITCHER__) return;
-  window.__VAIGAI_BASEMAP_SWITCHER__ = true;
+  // Guard per map rather than per window: multiple atlas plates can share a page.
 
   // ===============================================================
   // CONFIG - edit these if something does not load
   // ===============================================================
 
-  // --- Bhuvan LULC 50K (state specific; NOT verified for Tamil Nadu) ---
+  // --- Bhuvan LULC 1:50K (Tamil Nadu, 2011-12) ---
+  // The TN_LULC50K_1112 layer is listed by the Bhuvan WMS catalogue.
   var BHUVAN_WMS_URL = 'https://bhuvan-vec2.nrsc.gov.in/bhuvan/wms';
   var BHUVAN_LULC_LAYER = 'lulc:TN_LULC50K_1112';
 
@@ -64,8 +63,9 @@
   var TILE_PERF = {
     updateWhenZooming: false,
     updateWhenIdle: true,
-    keepBuffer: 0,
-    crossOrigin: true
+    keepBuffer: 1
+    // Do not force crossOrigin on every provider: many public tile servers do not
+    // send CORS headers. The Terrarium DEM loader sets crossOrigin explicitly.
   };
 
   // ===============================================================
@@ -105,10 +105,23 @@
 
   function fetchWithTimeout(url, opts, ms) {
     opts = opts || {};
-    var ctrl = (typeof AbortController === 'function' && !opts.signal) ? new AbortController() : null;
-    var signal = opts.signal || (ctrl ? ctrl.signal : undefined);
+    var parentSignal = opts.signal || null;
+    var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+    var signal = ctrl ? ctrl.signal : parentSignal;
+    var onParentAbort = null;
+    if (ctrl && parentSignal) {
+      if (parentSignal.aborted) ctrl.abort();
+      else {
+        onParentAbort = function () { ctrl.abort(); };
+        parentSignal.addEventListener('abort', onParentAbort, { once: true });
+      }
+    }
     var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, ms || 9000);
-    return fetch(url, extend(opts, { signal: signal })).finally(function () { clearTimeout(timer); });
+    var requestOpts = extend(opts, { signal: signal });
+    return fetch(url, requestOpts).finally(function () {
+      clearTimeout(timer);
+      if (parentSignal && onParentAbort) parentSignal.removeEventListener('abort', onParentAbort);
+    });
   }
 
   var scriptPromises = {};
@@ -305,7 +318,7 @@
 
     terrCache[key] = p;
     terrKeys.push(key);
-    if (terrKeys.length > 72) delete terrCache[terrKeys.shift()];
+    if (terrKeys.length > 40) delete terrCache[terrKeys.shift()];
     return p;
   }
 
@@ -336,12 +349,16 @@
   ];
 
   function paintTerrain(canvas, d, z, ty, kind) {
+    // Calculate at half linear resolution (1/4 as many pixels), then upscale.
+    // This substantially reduces main-thread work while remaining suitable for
+    // a visual reference overlay rather than quantitative DEM analysis.
     var ctx = canvas.getContext('2d');
-    var img = ctx.createImageData(256, 256);
+    var side = 128, stride = 2;
+    var img = ctx.createImageData(side, side);
     var o = img.data;
     var n = Math.pow(2, z);
     var latc = Math.atan(Math.sinh(Math.PI * (1 - 2 * (ty + 0.5) / n))) * 180 / Math.PI;
-    var res = 156543.03392 * Math.cos(latc * Math.PI / 180) / n;
+    var res = 2 * 156543.03392 * Math.cos(latc * Math.PI / 180) / n;
     var el = new Float32Array(65536);
     var i;
     for (i = 0; i < 65536; i++) el[i] = terrElev(d, i);
@@ -352,13 +369,14 @@
       return el[y * 256 + x];
     }
 
-    for (var y = 0; y < 256; y++) {
-      for (var x = 0; x < 256; x++) {
-        var h = E(x, y);
+    for (var y = 0; y < side; y++) {
+      for (var x = 0; x < side; x++) {
+        var sx = x * stride, sy = y * stride;
+        var h = E(sx, sy);
         if (h <= 0) continue;
-        var a = E(x - 1, y - 1), b = E(x, y - 1), c = E(x + 1, y - 1);
-        var dd = E(x - 1, y), f = E(x + 1, y);
-        var g = E(x - 1, y + 1), hh = E(x, y + 1), ii = E(x + 1, y + 1);
+        var a = E(sx - stride, sy - stride), b = E(sx, sy - stride), c = E(sx + stride, sy - stride);
+        var dd = E(sx - stride, sy), f = E(sx + stride, sy);
+        var g = E(sx - stride, sy + stride), hh = E(sx, sy + stride), ii = E(sx + stride, sy + stride);
         var dzdx = ((c + 2 * f + ii) - (a + 2 * dd + g)) / (8 * res);
         var dzdy = ((a + 2 * b + c) - (g + 2 * hh + ii)) / (8 * res);
         var slope = Math.atan(Math.sqrt(dzdx * dzdx + dzdy * dzdy)) * 180 / Math.PI;
@@ -375,7 +393,7 @@
           else asp = 90 - asp;
           col = ASPECT_COLORS[Math.floor(((asp + 22.5) % 360) / 45)];
         }
-        var p = (y * 256 + x) * 4;
+        var p = (y * side + x) * 4;
         o[p] = col[0]; o[p + 1] = col[1]; o[p + 2] = col[2]; o[p + 3] = 255;
       }
     }
@@ -388,7 +406,12 @@
         var cv = document.createElement('canvas');
         cv.width = cv.height = 256;
         loadTerrTile(coords.z, coords.x, coords.y).then(function (d) {
-          if (d) paintTerrain(cv, d, coords.z, coords.y, kind);
+          if (d) {
+            var small = document.createElement('canvas');
+            small.width = small.height = 128;
+            paintTerrain(small, d, coords.z, coords.y, kind);
+            cv.getContext('2d').drawImage(small, 0, 0, 256, 256);
+          }
           done(null, cv);
         }, function () { done(null, cv); });
         return cv;
@@ -406,7 +429,7 @@
   function collectPoints(map) {
     var out = [];
     map.eachLayer(function (l) {
-      if (l._bmsOwn) return;
+      if (out.length >= 4000 || l._bmsOwn) return;
       if (l instanceof L.Marker || l instanceof L.CircleMarker) {
         var ll = l.getLatLng && l.getLatLng();
         if (ll) out.push(ll);
@@ -415,7 +438,7 @@
     return out;
   }
 
-  var HEAT_RADIUS = 32;
+  var HEAT_RADIUS = 24;
   var heatLut = null;
   var heatBrush = null;
 
@@ -460,19 +483,26 @@
         c.className = 'leaflet-zoom-hide';
         c.style.cssText = 'position:absolute;pointer-events:none;';
         m.getPanes().overlayPane.appendChild(c);
-        m.on('moveend resize layeradd layerremove', this._schedule, this);
+        m.on('moveend zoomend resize', this._schedule, this);
+        m.on('layeradd layerremove', this._onLayerChange, this);
         this._schedule();
       },
       onRemove: function (m) {
-        m.off('moveend resize layeradd layerremove', this._schedule, this);
+        m.off('moveend zoomend resize', this._schedule, this);
+        m.off('layeradd layerremove', this._onLayerChange, this);
         clearTimeout(this._t);
         if (this._canvas && this._canvas.parentNode) this._canvas.parentNode.removeChild(this._canvas);
         this._canvas = null;
       },
+      _onLayerChange: function (e) {
+        var layer = e && e.layer;
+        if (layer && (layer._bmsOwn || layer instanceof L.TileLayer)) return;
+        this._schedule();
+      },
       _schedule: function () {
         var self = this;
         clearTimeout(this._t);
-        this._t = setTimeout(function () { self._draw(); }, 150);
+        this._t = setTimeout(function () { self._draw(); }, 220);
       },
       _say: function (text) {
         if (notify && !this._notified) { this._notified = true; notify(text); }
@@ -556,6 +586,8 @@
   // Main
   // ===============================================================
   function addBasemapSwitcher(map) {
+    if (map._vaigaiBasemapSwitcherAdded) return;
+    map._vaigaiBasemapSwitcherAdded = true;
     injectCss();
 
     var notice = null;
@@ -619,7 +651,7 @@
     map.eachLayer(function (layer) {
       if (layer instanceof L.TileLayer && !existingBase) {
         var url = layer._url || '';
-        if (url.indexOf('openstreetmap') > -1 || url.indexOf('tile') > -1) existingBase = layer;
+        if (/https?:\/\/(?:\{s\}\.)?(?:[a-c]\.)?tile\.openstreetmap\.org\//i.test(url)) existingBase = layer;
       }
     });
 
@@ -635,7 +667,7 @@
 
     var gibsTrue = tile(
       'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg',
-      { attribution: 'Imagery: NASA GIBS / EOSDIS (MODIS Terra)', maxZoom: 18, maxNativeZoom: 9 }
+      { attribution: 'Imagery: NASA GIBS / EOSDIS (MODIS Terra)', maxZoom: 16, maxNativeZoom: 9 }
     );
     warnOnce(gibsTrue, 'NASA MODIS true colour');
     addBase('NASA MODIS true colour', gibsTrue, 'Regional landscape context');
@@ -682,7 +714,7 @@
 
     // ---------------- Overlays: water ----------------
     var gebco = wms('https://wms.gebco.net/mapserv?', {
-      layers: 'GEBCO_LATEST', format: 'image/png', transparent: true, version: '1.1.1',
+      layers: 'GEBCO_Latest', format: 'image/png', transparent: true, version: '1.1.1',
       attribution: 'Bathymetry: GEBCO', opacity: 0.6
     });
     warnOnce(gebco, 'GEBCO bathymetry');
@@ -706,7 +738,7 @@
       ['sand', 'Soil sand content', 'sand_0-5cm_mean', 'Light soils, easy tillage'],
       ['soc', 'Soil organic carbon', 'soc_0-5cm_mean', 'Soil fertility indicator']
     ].forEach(function (s) {
-      var sg = wms('https://maps.isric.org/mapserv?map=/map/' + s[0] + '.map', {
+      var sg = wms('https://maps.isric.org/mapserv/' + s[0], {
         layers: s[2], format: 'image/png', transparent: true, version: '1.1.1',
         attribution: 'Soil: ISRIC SoilGrids (CC BY 4.0)', opacity: 0.7
       });
@@ -722,16 +754,18 @@
     warnOnce(worldCover, 'ESA WorldCover');
     addOverlay('Land cover 10 m — ESA WorldCover', worldCover, 'Present land cover detail');
 
-    var bhuvanLulc = wms(BHUVAN_WMS_URL, {
-      layers: BHUVAN_LULC_LAYER, format: 'image/png', transparent: true, version: '1.1.1',
-      attribution: 'LULC 50K: Bhuvan, ISRO/NRSC', opacity: 0.7
-    });
-    warnOnce(bhuvanLulc, 'Bhuvan LULC (' + BHUVAN_LULC_LAYER + ')');
-    addOverlay('Land use 50K — Bhuvan', bhuvanLulc, 'Indian land-use classes');
+    if (BHUVAN_WMS_URL && BHUVAN_LULC_LAYER) {
+      var bhuvanLulc = wms(BHUVAN_WMS_URL, {
+        layers: BHUVAN_LULC_LAYER, format: 'image/png', transparent: true, version: '1.1.1',
+        attribution: 'LULC 50K: Bhuvan, ISRO/NRSC', opacity: 0.7
+      });
+      warnOnce(bhuvanLulc, 'Bhuvan LULC (' + BHUVAN_LULC_LAYER + ')');
+      addOverlay('Land use 50K — Bhuvan', bhuvanLulc, 'Indian land-use classes');
+    }
 
     var ndvi = tile(
       'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_NDVI_8Day/default/GoogleMapsCompatible_Level9/{z}/{y}/{x}.png',
-      { attribution: 'NDVI: NASA GIBS / EOSDIS (MODIS Terra)', maxZoom: 18, maxNativeZoom: 9, opacity: 0.7 }
+      { attribution: 'NDVI: NASA GIBS / EOSDIS (MODIS Terra)', maxZoom: 16, maxNativeZoom: 9, opacity: 0.7 }
     );
     warnOnce(ndvi, 'NASA MODIS NDVI');
     addOverlay('Vegetation NDVI — NASA MODIS', ndvi, 'Seasonal vegetation greenness');
@@ -1330,7 +1364,7 @@
     function nnIndex() {
       var P = collectPoints(map);
       if (P.length < 5) { setResult('Need at least 5 site markers on the map (found ' + P.length + ').'); return; }
-      if (P.length > 5000) { setResult('Too many points (' + P.length + '). Filter the plate first.'); return; }
+      if (P.length > 2500) { setResult('Too many points (' + P.length + '). Filter the plate to 2,500 or fewer sites first.'); return; }
       setResult('Calculating...');
       loadTurf().then(function (turf) {
         var fc = turf.featureCollection(P.map(function (p) { return turf.point([p.lng, p.lat]); }));
@@ -1469,7 +1503,7 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, overlays and tools added (v3.1)');
+    console.log('[basemap-switcher] Basemaps, overlays and tools added (v3.2)');
   }
 
   function start() {
