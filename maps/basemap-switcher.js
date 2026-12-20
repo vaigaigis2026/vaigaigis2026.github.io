@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.3: lightweight basemaps and year-wise imagery comparison)
+ * basemap-switcher.js  (v3.4: basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -26,8 +26,14 @@
   var WAYBACK_CACHE_DAYS = 7;
 
   // --- Sentinel-2 cloudless (EOX) ---
+  // Native tile limit only. Beyond this zoom the tiles are enlarged, never swapped for another basemap.
   var SENTINEL_MAX_ZOOM = 14;
   var SENTINEL_YEARS = [2016, 2018, 2020, 2022, 2024];
+
+  // --- NASA GIBS MODIS true colour ---
+  // Today's image is processed through the day, so the undated "latest" tile is
+  // often black over large areas. Use a daily image a few days old instead.
+  var MODIS_DAYS_BACK = 3;
 
   // --- Elevation tiles (open Terrarium format, AWS) used for the elevation and profile tools ---
   var TERRARIUM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
@@ -409,23 +415,27 @@
       { attribution: 'Map data: © OpenStreetMap contributors, SRTM | Style: © OpenTopoMap (CC-BY-SA)', maxZoom: 17 }
     ), 'Contours and terrain form');
 
+    var modisDate = new Date(Date.now() - MODIS_DAYS_BACK * 86400000).toISOString().slice(0, 10);
     var gibsTrue = tile(
-      'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg',
-      { attribution: 'Imagery: NASA GIBS / EOSDIS (MODIS Terra)', maxZoom: 16, maxNativeZoom: 9 }
+      'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/' +
+        modisDate + '/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg',
+      { attribution: 'Imagery: NASA GIBS / EOSDIS (MODIS Terra, ' + modisDate + ')', maxZoom: 18, maxNativeZoom: 9 }
     );
     warnOnce(gibsTrue, 'NASA MODIS true colour');
     addBase('NASA MODIS true colour', gibsTrue, 'Regional landscape context');
 
     var sentinelLayers = [];
     SENTINEL_YEARS.forEach(function (yr) {
+      // EOX names the first (2016) edition without a year: s2cloudless_3857
+      var s2Layer = (yr === 2016) ? 's2cloudless_3857' : ('s2cloudless-' + yr + '_3857');
       var s2 = tile(
-        'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-' + yr + '_3857/default/g/{z}/{y}/{x}.jpg',
+        'https://tiles.maps.eox.at/wmts/1.0.0/' + s2Layer + '/default/g/{z}/{y}/{x}.jpg',
         {
           attribution: 'Sentinel-2 cloudless ' + yr + ' — https://s2maps.eu by EOX IT Services GmbH',
           maxZoom: 18, maxNativeZoom: SENTINEL_MAX_ZOOM
         }
       );
-      if (yr !== 2020) warnOnce(s2, 'Sentinel-2 cloudless ' + yr);
+      warnOnce(s2, 'Sentinel-2 cloudless ' + yr);
       sentinelLayers.push(s2);
       addBase('Sentinel-2 cloudless ' + yr, s2, 'Land cover in ' + yr, GRP_S2);
     });
@@ -518,20 +528,6 @@
       };
       evs.forEach(function (ev) { ctl.addEventListener(ev, trigger, { passive: true }); });
     }
-
-    function handOffIfTooZoomed() {
-      if (map.getZoom() <= SENTINEL_MAX_ZOOM) return;
-      for (var i = 0; i < sentinelLayers.length; i++) {
-        if (map.hasLayer(sentinelLayers[i])) {
-          map.removeLayer(sentinelLayers[i]);
-          map.addLayer(esriImagery);
-          showNotice('Sentinel-2 is 10 m resolution. Switched to Esri World Imagery for closer zoom.');
-          return;
-        }
-      }
-    }
-    map.on('zoomend', handOffIfTooZoomed);
-    map.on('baselayerchange', handOffIfTooZoomed);
 
     // ===============================================================
     // TOOLS: swipe, measure, elevation profile, analysis
@@ -971,6 +967,10 @@
         var c = L.DomUtil.create('div', 'leaflet-bar bms-tools');
         L.DomEvent.disableClickPropagation(c);
         [
+          ['line', 'Distance', function () { startMode('line'); }, 'Measure distance along a line'],
+          ['area', 'Area', function () { startMode('area'); }, 'Measure area and perimeter of a polygon'],
+          ['elev', 'Elevation', function () { startMode('elev'); }, 'Click the map to read ground elevation'],
+          ['profile', 'Profile', function () { startMode('profile'); }, 'Draw a line and get its elevation profile'],
           ['swipe', 'Swipe', startSwipe, 'Compare two imagery layers side by side']
         ].forEach(function (t) {
           var b = L.DomUtil.create('button', '', c);
@@ -985,7 +985,7 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Lightweight basemaps and imagery comparison added (v3.3)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.4)');
   }
 
   function start() {
