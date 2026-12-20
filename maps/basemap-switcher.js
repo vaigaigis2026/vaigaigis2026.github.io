@@ -2,8 +2,12 @@
  * basemap-switcher.js
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
- * Adds Esri World Imagery + a clean basemap switcher control
- * to whatever Leaflet map already exists in the plate.
+ * Adds extra basemaps (no API key needed) and a terrain hillshade
+ * overlay to whatever Leaflet map already exists in the plate.
+ *
+ * Basemaps : OpenStreetMap, Esri World Imagery,
+ *            Sentinel-2 cloudless (EOX), OpenTopoMap
+ * Overlay  : Esri World Hillshade (semi-transparent)
  *
  * Works with the existing plates without modifying their source.
  * ---------------------------------------------------------------
@@ -30,10 +34,8 @@
 
     // Fallback: search for any Leaflet map instance
     if (typeof L !== 'undefined' && L.Map) {
-      // Leaflet stores maps internally; we can look for the map container
       var containers = document.querySelectorAll('.leaflet-container');
       if (containers.length > 0) {
-        // Try to get the map object that Leaflet attached
         for (var i = 0; i < containers.length; i++) {
           var el = containers[i];
           // Leaflet 1.x attaches the map instance to the container
@@ -59,7 +61,9 @@
   }
 
   function addBasemapSwitcher(map) {
-    // ---- Define the extra basemaps ----
+    // ---- Define the extra basemaps (all open, no API key) ----
+
+    // Satellite imagery: look for mounds, crop marks, channels, land use
     var esriImagery = L.tileLayer(
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       {
@@ -69,6 +73,17 @@
       }
     );
 
+    // Cloud-free Sentinel-2 mosaic (10 m): regional view, vegetation, dry channels
+    var sentinel2 = L.tileLayer(
+      'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2020_3857/default/g/{z}/{y}/{x}.jpg',
+      {
+        attribution: 'Sentinel-2 cloudless — https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2020)',
+        maxZoom: 18,
+        maxNativeZoom: 14
+      }
+    );
+
+    // Topographic map with contours
     var openTopo = L.tileLayer(
       'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
       {
@@ -77,12 +92,14 @@
       }
     );
 
-    var cartoDark = L.tileLayer(
-      'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+    // ---- Overlay: shaded relief to reveal mounds, terraces, palaeochannels ----
+    var hillshade = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}',
       {
-        attribution: '© OpenStreetMap contributors © CARTO',
-        maxZoom: 20,
-        subdomains: 'abcd'
+        attribution: 'Hillshade: Esri, USGS, NOAA',
+        maxZoom: 18,
+        maxNativeZoom: 15,
+        opacity: 0.5
       }
     );
 
@@ -98,25 +115,23 @@
       }
     });
 
-    // Build the control layers object
+    // Build the control layers objects
     var baseMaps = {
       'OpenStreetMap': existingBase || L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '© OpenStreetMap contributors',
         maxZoom: 19
       }),
       'Esri World Imagery': esriImagery,
-      'OpenTopoMap': openTopo,
-      'Carto Dark Matter': cartoDark
+      'Sentinel-2 cloudless': sentinel2,
+      'OpenTopoMap': openTopo
     };
 
-    // If we found an existing OSM layer, keep it as the default
-    // and make sure the control knows about it
-    if (existingBase && !map.hasLayer(existingBase)) {
-      // already on map
-    }
+    var overlays = {
+      'Hillshade (relief)': hillshade
+    };
 
     // Create the Leaflet Layers Control (top-right by default)
-    var layersControl = L.control.layers(baseMaps, null, {
+    var layersControl = L.control.layers(baseMaps, overlays, {
       position: 'topright',
       collapsed: true          // starts collapsed so it doesn't clutter the UI
     });
@@ -126,7 +141,7 @@
     // Optional: expand it once so the user notices the new option
     // setTimeout(function () { layersControl.expand(); }, 800);
 
-    console.log('[basemap-switcher] Added Esri World Imagery + extra basemaps');
+    console.log('[basemap-switcher] Added Esri Imagery, Sentinel-2 cloudless, OpenTopoMap + hillshade overlay');
   }
 
   // Start
