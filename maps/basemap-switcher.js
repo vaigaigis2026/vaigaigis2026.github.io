@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.7: black icon buttons, Tools under Layers; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.8: full screen in the Tools menu; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -207,6 +207,11 @@
       'background:var(--bms-bg2);border:1px solid var(--bms-line);border-radius:6px;}' +
       '.bms-panel-btns button:hover{border-color:var(--bms-accent);color:var(--bms-accent-text);}' +
       '.bms-res{margin-top:6px;padding-top:6px;border-top:1px dashed var(--bms-line);}' +
+
+      // ---- full screen ----
+      '.leaflet-container:fullscreen,.leaflet-container:-webkit-full-screen{width:100%!important;height:100%!important;}' +
+      '.leaflet-container.bms-pseudo-fs{position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;' +
+      'width:100%!important;height:100%!important;z-index:99999!important;margin:0!important;}' +
 
       // ---- swipe handle ----
       '.bms-swipe{position:absolute;top:0;bottom:0;width:4px;margin-left:-2px;background:#fff;' +
@@ -1025,7 +1030,7 @@
 
         var toggle = toolsToggle = L.DomUtil.create('button', 'bms-tools-toggle', c);
         toggle.type = 'button';
-        toggle.title = 'Tools: measure, elevation, compare';
+        toggle.title = 'Tools: measure, elevation, compare, full screen';
         toggle.setAttribute('aria-label', 'Tools');
         toggle.setAttribute('aria-expanded', 'false');
         toggle.innerHTML =
@@ -1065,12 +1070,60 @@
           b.onclick = function () { closeMenu(); t[2](); };
           toolButtons[t[0]] = b;
         });
+
+        // ---- full screen: only the map (with its controls) fills the screen ----
+        var ICON_FS_ON = icon('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>');
+        var ICON_FS_OFF = icon('<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>');
+        var fsBtn = L.DomUtil.create('button', '', menu);
+        fsBtn.type = 'button';
+        var pseudoFs = false, bodyOverflow = '';
+
+        function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+        function isFs() { return pseudoFs || fsElement() === container; }
+        function fsRefresh() {
+          fsBtn.innerHTML = (isFs() ? ICON_FS_OFF : ICON_FS_ON) + '<span>' + (isFs() ? 'Exit full screen' : 'Full screen') + '</span>';
+          fsBtn.title = isFs() ? 'Return to the normal page view (Esc)' : 'Show only the map, full screen';
+          setTimeout(function () { map.invalidateSize(); }, 150);
+        }
+        function pseudoOn() {
+          pseudoFs = true;
+          bodyOverflow = document.body.style.overflow;
+          document.body.style.overflow = 'hidden';
+          L.DomUtil.addClass(container, 'bms-pseudo-fs');
+          fsRefresh();
+        }
+        function pseudoOff() {
+          pseudoFs = false;
+          document.body.style.overflow = bodyOverflow;
+          L.DomUtil.removeClass(container, 'bms-pseudo-fs');
+          fsRefresh();
+        }
+        function toggleFs() {
+          if (isFs()) {
+            if (pseudoFs) { pseudoOff(); return; }
+            var ex = document.exitFullscreen || document.webkitExitFullscreen;
+            if (ex) ex.call(document);
+            return;
+          }
+          var req = container.requestFullscreen || container.webkitRequestFullscreen;
+          if (!req) { pseudoOn(); return; }          // e.g. iPhone Safari: fill the window instead
+          try {
+            var r = req.call(container);
+            if (r && r.catch) r.catch(function () { pseudoOn(); });
+          } catch (e) { pseudoOn(); }
+        }
+        fsBtn.onclick = function () { closeMenu(); toggleFs(); };
+        document.addEventListener('fullscreenchange', fsRefresh);
+        document.addEventListener('webkitfullscreenchange', fsRefresh);
+        document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && pseudoFs) pseudoOff(); });
+        fsRefresh();
+
         return c;
       }
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.7)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.8)');
   }
 
   function start() {
