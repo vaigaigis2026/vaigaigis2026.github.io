@@ -4,7 +4,8 @@
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
  * Leaflet map already exists in the plate. No API keys needed.
- * Only the selected basemap requests tiles; analytical overlays are disabled.
+ * Only basemaps and year-wise imagery (Sentinel-2, Esri Wayback) are offered;
+ * thematic map layers have been removed.
  */
 (function () {
   'use strict';
@@ -14,11 +15,6 @@
   // ===============================================================
   // CONFIG - edit these if something does not load
   // ===============================================================
-
-  // --- Bhuvan LULC 1:50K (Tamil Nadu, 2011-12) ---
-  // The TN_LULC50K_1112 layer is listed by the Bhuvan WMS catalogue.
-  var BHUVAN_WMS_URL = 'https://bhuvan-vec2.nrsc.gov.in/bhuvan/wms';
-  var BHUVAN_LULC_LAYER = 'lulc:TN_LULC50K_1112';
 
   // --- Esri Wayback ---
   var WAYBACK_CONFIG_URL =
@@ -33,27 +29,8 @@
   var SENTINEL_MAX_ZOOM = 14;
   var SENTINEL_YEARS = [2016, 2018, 2020, 2022, 2024];
 
-  // --- Elevation tiles (open Terrarium format, AWS) used for slope/aspect/profile ---
+  // --- Elevation tiles (open Terrarium format, AWS) used for the elevation and profile tools ---
   var TERRARIUM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
-
-  // --- Live data services ---
-  var OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
-  var WIKIDATA_SPARQL_URL = 'https://query.wikidata.org/sparql';
-
-  // --- Optional: fill these in to switch the layer on (empty = layer is skipped) ---
-  var GHSL_WMS_URL = 'https://geospatial.jrc.ec.europa.eu/geoserver/gwc/service/wms';
-  var GHSL_LAYER = '';
-  var GSI_WMS_URL = '';
-  var GSI_LAYER = '';
-  var ALLMAPS = [
-    // { name: 'Madurai 1880 (example)', id: 'PASTE_ALLMAPS_ID' }
-  ];
-  var LOCAL_LAYERS = [
-    { name: 'Rivers — HydroRIVERS, local file', purpose: 'Rivers and settlement links', url: '../data/hydrorivers.geojson',
-      style: { color: '#1f78b4', weight: 1.5 }, lines: true },
-    { name: 'Taluk boundaries — DataMeet, local file', purpose: 'Administrative units for context', url: '../data/datameet_taluks.geojson',
-      style: { color: '#6a3d9a', weight: 1.2, fill: false } }
-  ];
 
   // --- Analysis library (loaded only when you press Analyze) ---
   var TURF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/Turf.js/6.5.0/turf.min.js';
@@ -338,92 +315,8 @@
     });
   }
 
-  var SLOPE_COLORS = [
-    [2, [26, 150, 65]], [5, [166, 217, 106]], [10, [255, 255, 191]],
-    [20, [253, 174, 97]], [35, [215, 25, 28]], [999, [122, 1, 119]]
-  ];
-  var ASPECT_COLORS = [
-    [215, 48, 39], [252, 141, 89], [254, 224, 139], [217, 239, 139],
-    [145, 207, 96], [26, 152, 80], [69, 117, 180], [145, 191, 219]
-  ];
-
-  function paintTerrain(canvas, d, z, ty, kind) {
-    // Calculate at half linear resolution (1/4 as many pixels), then upscale.
-    // This substantially reduces main-thread work while remaining suitable for
-    // a visual reference overlay rather than quantitative DEM analysis.
-    var ctx = canvas.getContext('2d');
-    var side = 128, stride = 2;
-    var img = ctx.createImageData(side, side);
-    var o = img.data;
-    var n = Math.pow(2, z);
-    var latc = Math.atan(Math.sinh(Math.PI * (1 - 2 * (ty + 0.5) / n))) * 180 / Math.PI;
-    var res = 2 * 156543.03392 * Math.cos(latc * Math.PI / 180) / n;
-    var el = new Float32Array(65536);
-    var i;
-    for (i = 0; i < 65536; i++) el[i] = terrElev(d, i);
-
-    function E(x, y) {
-      x = x < 0 ? 0 : (x > 255 ? 255 : x);
-      y = y < 0 ? 0 : (y > 255 ? 255 : y);
-      return el[y * 256 + x];
-    }
-
-    for (var y = 0; y < side; y++) {
-      for (var x = 0; x < side; x++) {
-        var sx = x * stride, sy = y * stride;
-        var h = E(sx, sy);
-        if (h <= 0) continue;
-        var a = E(sx - stride, sy - stride), b = E(sx, sy - stride), c = E(sx + stride, sy - stride);
-        var dd = E(sx - stride, sy), f = E(sx + stride, sy);
-        var g = E(sx - stride, sy + stride), hh = E(sx, sy + stride), ii = E(sx + stride, sy + stride);
-        var dzdx = ((c + 2 * f + ii) - (a + 2 * dd + g)) / (8 * res);
-        var dzdy = ((a + 2 * b + c) - (g + 2 * hh + ii)) / (8 * res);
-        var slope = Math.atan(Math.sqrt(dzdx * dzdx + dzdy * dzdy)) * 180 / Math.PI;
-        var col = null;
-        if (kind === 'slope') {
-          for (var k = 0; k < SLOPE_COLORS.length; k++) {
-            if (slope < SLOPE_COLORS[k][0]) { col = SLOPE_COLORS[k][1]; break; }
-          }
-        } else {
-          if (slope < 0.3) continue;
-          var asp = Math.atan2(dzdy, -dzdx) * 180 / Math.PI;
-          if (asp < 0) asp = 90 - asp;
-          else if (asp > 90) asp = 360 - asp + 90;
-          else asp = 90 - asp;
-          col = ASPECT_COLORS[Math.floor(((asp + 22.5) % 360) / 45)];
-        }
-        var p = (y * side + x) * 4;
-        o[p] = col[0]; o[p + 1] = col[1]; o[p + 2] = col[2]; o[p + 3] = 255;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-  }
-
-  function makeTerrainLayer(kind, attribution) {
-    var T = L.GridLayer.extend({
-      createTile: function (coords, done) {
-        var cv = document.createElement('canvas');
-        cv.width = cv.height = 256;
-        loadTerrTile(coords.z, coords.x, coords.y).then(function (d) {
-          if (d) {
-            var small = document.createElement('canvas');
-            small.width = small.height = 128;
-            paintTerrain(small, d, coords.z, coords.y, kind);
-            cv.getContext('2d').drawImage(small, 0, 0, 256, 256);
-          }
-          done(null, cv);
-        }, function () { done(null, cv); });
-        return cv;
-      }
-    });
-    return new T({
-      maxNativeZoom: 14, maxZoom: 18, opacity: 0.6,
-      updateWhenZooming: false, updateWhenIdle: true, keepBuffer: 0, attribution: attribution
-    });
-  }
-
   // ===============================================================
-  // Canvas overlay for site-density heatmap and cluster bubbles
+  // Site marker collection (used by the analysis helpers)
   // ===============================================================
   function collectPoints(map) {
     var out = [];
@@ -435,150 +328,6 @@
       }
     });
     return out;
-  }
-
-  var HEAT_RADIUS = 24;
-  var heatLut = null;
-  var heatBrush = null;
-
-  function getHeatLut() {
-    if (heatLut) return heatLut;
-    var c = document.createElement('canvas');
-    c.width = 1; c.height = 256;
-    var ctx = c.getContext('2d');
-    var g = ctx.createLinearGradient(0, 0, 0, 256);
-    g.addColorStop(0.0, 'rgba(0,0,255,1)');
-    g.addColorStop(0.3, 'rgba(0,255,255,1)');
-    g.addColorStop(0.55, 'rgba(0,255,0,1)');
-    g.addColorStop(0.8, 'rgba(255,255,0,1)');
-    g.addColorStop(1.0, 'rgba(255,0,0,1)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 1, 256);
-    heatLut = ctx.getImageData(0, 0, 1, 256).data;
-    return heatLut;
-  }
-
-  function getHeatBrush() {
-    if (heatBrush) return heatBrush;
-    var r = HEAT_RADIUS;
-    var brush = document.createElement('canvas');
-    brush.width = brush.height = r * 2;
-    var bctx = brush.getContext('2d');
-    var g = bctx.createRadialGradient(r, r, 0, r, r, r);
-    g.addColorStop(0, 'rgba(0,0,0,0.25)');
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    bctx.fillStyle = g;
-    bctx.fillRect(0, 0, r * 2, r * 2);
-    heatBrush = brush;
-    return heatBrush;
-  }
-
-  function makeCanvasLayer(kind, notify) {
-    var CL = L.Layer.extend({
-      onAdd: function (m) {
-        this._map = m;
-        this._notified = false;
-        var c = this._canvas = document.createElement('canvas');
-        c.className = 'leaflet-zoom-hide';
-        c.style.cssText = 'position:absolute;pointer-events:none;';
-        m.getPanes().overlayPane.appendChild(c);
-        m.on('moveend zoomend resize', this._schedule, this);
-        m.on('layeradd layerremove', this._onLayerChange, this);
-        this._schedule();
-      },
-      onRemove: function (m) {
-        m.off('moveend zoomend resize', this._schedule, this);
-        m.off('layeradd layerremove', this._onLayerChange, this);
-        clearTimeout(this._t);
-        if (this._canvas && this._canvas.parentNode) this._canvas.parentNode.removeChild(this._canvas);
-        this._canvas = null;
-      },
-      _onLayerChange: function (e) {
-        var layer = e && e.layer;
-        if (layer && (layer._bmsOwn || layer instanceof L.TileLayer)) return;
-        this._schedule();
-      },
-      _schedule: function () {
-        var self = this;
-        clearTimeout(this._t);
-        this._t = setTimeout(function () { self._draw(); }, 220);
-      },
-      _say: function (text) {
-        if (notify && !this._notified) { this._notified = true; notify(text); }
-      },
-      _draw: function () {
-        var m = this._map, c = this._canvas;
-        if (!m || !c) return;
-        var size = m.getSize();
-        c.width = size.x;
-        c.height = size.y;
-        L.DomUtil.setPosition(c, m.containerPointToLayerPoint([0, 0]));
-        var pts = collectPoints(m);
-        if (pts.length > 6000) pts = pts.slice(0, 6000);
-        if (kind === 'heat') this._heat(c, m, pts, size);
-        else this._clusters(c, m, pts, size);
-      },
-      _heat: function (c, m, pts, size) {
-        var ctx = c.getContext('2d', { willReadFrequently: true });
-        var r = HEAT_RADIUS;
-        var brush = getHeatBrush();
-        var shown = 0;
-        for (var i = 0; i < pts.length; i++) {
-          var p = m.latLngToContainerPoint(pts[i]);
-          if (p.x < -r || p.y < -r || p.x > size.x + r || p.y > size.y + r) continue;
-          ctx.drawImage(brush, p.x - r, p.y - r);
-          shown++;
-        }
-        if (!shown) { this._say('No site markers are showing in this view.'); return; }
-        var img = ctx.getImageData(0, 0, size.x, size.y);
-        var d = img.data, maxA = 0, k;
-        for (k = 3; k < d.length; k += 4) if (d[k] > maxA) maxA = d[k];
-        if (maxA) {
-          var lut = getHeatLut();
-          for (k = 0; k < d.length; k += 4) {
-            var a = d[k + 3];
-            if (!a) continue;
-            var idx = Math.min(255, Math.round(a / maxA * 255));
-            d[k] = lut[idx * 4]; d[k + 1] = lut[idx * 4 + 1]; d[k + 2] = lut[idx * 4 + 2];
-            d[k + 3] = Math.min(200, 70 + idx * 0.6);
-          }
-          ctx.putImageData(img, 0, 0);
-        }
-        this._say(shown + ' sites in view. Colours show relative density (red = densest).');
-      },
-      _clusters: function (c, m, pts, size) {
-        var ctx = c.getContext('2d');
-        var cell = 60, cells = {}, shown = 0;
-        for (var i = 0; i < pts.length; i++) {
-          var p = m.latLngToContainerPoint(pts[i]);
-          if (p.x < 0 || p.y < 0 || p.x > size.x || p.y > size.y) continue;
-          var key = Math.floor(p.x / cell) + ':' + Math.floor(p.y / cell);
-          var cl = cells[key] || (cells[key] = { n: 0, x: 0, y: 0 });
-          cl.n++; cl.x += p.x; cl.y += p.y;
-          shown++;
-        }
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.font = 'bold 12px sans-serif';
-        Object.keys(cells).forEach(function (k) {
-          var cl = cells[k];
-          if (cl.n < 2) return;
-          var x = cl.x / cl.n, y = cl.y / cl.n;
-          var rad = 10 + Math.sqrt(cl.n) * 3;
-          ctx.beginPath();
-          ctx.arc(x, y, rad, 0, Math.PI * 2);
-          ctx.fillStyle = cl.n < 10 ? 'rgba(110,200,110,.8)' : (cl.n < 50 ? 'rgba(240,200,60,.85)' : 'rgba(240,120,60,.9)');
-          ctx.fill();
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = 'rgba(255,255,255,.9)';
-          ctx.stroke();
-          ctx.fillStyle = '#222';
-          ctx.fillText(String(cl.n), x, y);
-        });
-        this._say(shown + ' sites in view, grouped in 60 px cells (bubbles show counts).');
-      }
-    });
-    return new CL();
   }
 
   // ===============================================================
@@ -617,7 +366,7 @@
       });
     }
 
-    var baseMaps = {}, overlays = {}, baseRegistry = {}, groupOf = {}, ovZ = 10;
+    var baseMaps = {}, overlays = {}, baseRegistry = {}, groupOf = {};
     var GRP_BASE = 'Basemaps';
     var GRP_S2 = 'Year-wise comparison: Sentinel-2, oldest to newest';
     var GRP_WB = 'Year-wise comparison: Esri Wayback (release dates), oldest to newest';
@@ -631,10 +380,6 @@
       baseRegistry[title] = layer;
       groupOf[key] = group || GRP_BASE;
       if (layer.setZIndex) layer.setZIndex(1);
-    }
-    function addOverlay(title, layer, purpose) {
-      overlays[label(title, purpose)] = layer;
-      if (layer.setZIndex) layer.setZIndex(ovZ++);
     }
 
     // ---------------- Basemaps ----------------
@@ -684,12 +429,6 @@
       sentinelLayers.push(s2);
       addBase('Sentinel-2 cloudless ' + yr, s2, 'Land cover in ' + yr, GRP_S2);
     });
-
-    // ---------------- Analytical overlays disabled ----------------
-    // This lightweight switcher intentionally registers no hillshade, slope,
-    // aspect, geology, hydrology, soil, land-cover, NDVI, live-data, local
-    // GeoJSON, heatmap or cluster overlays. Only basemaps and year-wise
-    // Sentinel-2 / Esri Wayback imagery are retained.
 
     // ---------------- Layers control ----------------
     var GroupedLayers = L.Control.Layers.extend({
