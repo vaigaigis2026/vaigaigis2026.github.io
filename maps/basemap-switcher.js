@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.6: light theme, single Tools menu; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.7: black icon buttons, Tools under Layers; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -144,18 +144,19 @@
   }
 
   function injectCss() {
-    var layersIcon = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23111' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 8 12 13l9.5-5z'/%3E%3Cpath d='m2.5 12.5 9.5 5 9.5-5'/%3E%3Cpath d='m2.5 16.5 9.5 5 9.5-5' opacity='.6'/%3E%3C/svg%3E\")";
+    var layersIcon = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 8 12 13l9.5-5z'/%3E%3Cpath d='m2.5 12.5 9.5 5 9.5-5'/%3E%3Cpath d='m2.5 16.5 9.5 5 9.5-5' opacity='.6'/%3E%3C/svg%3E\")";
     var css =
       // ---- palette (light) ----
-      ':root{--bms-bg:#fff;--bms-bg2:#f1f3f5;--bms-line:#d5dbe1;--bms-text:#1f2933;--bms-mute:#6b7785;--bms-accent:#f5a524;--bms-accent-text:#8a5200;}' +
+      ':root{--bms-btn:32px;--bms-bg:#fff;--bms-bg2:#f1f3f5;--bms-line:#d5dbe1;--bms-text:#1f2933;--bms-mute:#6b7785;--bms-accent:#f5a524;--bms-accent-text:#8a5200;}' +
 
       // ---- layers control ----
       '.leaflet-control-layers,.leaflet-touch .leaflet-control-layers{background:var(--bms-bg);color:var(--bms-text);' +
       'border:1px solid var(--bms-line);border-radius:10px;box-shadow:0 2px 10px rgba(0,0,0,.25);font:12.5px/1.35 system-ui,sans-serif;}' +
       '.leaflet-control-layers .leaflet-control-layers-toggle,.leaflet-retina .leaflet-control-layers .leaflet-control-layers-toggle{' +
-      'width:36px;height:36px;border-radius:9px;background-color:var(--bms-bg);background-image:' + layersIcon + ';background-size:20px 20px;' +
+      'width:var(--bms-btn);height:var(--bms-btn);border-radius:9px;background-color:#111;background-image:' + layersIcon + ';background-size:17px 17px;' +
       'background-repeat:no-repeat;background-position:center;transition:background-color .15s;}' +
-      '.leaflet-control-layers .leaflet-control-layers-toggle:hover{background-color:var(--bms-bg2);}' +
+      '.leaflet-control-layers .leaflet-control-layers-toggle:hover{background-color:#333;}' +
+      '.leaflet-control-layers:not(.leaflet-control-layers-expanded),.leaflet-touch .leaflet-control-layers:not(.leaflet-control-layers-expanded){background:#111;border-color:#111;}' +
       '.leaflet-control-layers-expanded{padding:6px 10px 8px 6px;}' +
       '.leaflet-control-layers-list{max-height:62vh;overflow-y:auto;scrollbar-width:thin;}' +
       '.leaflet-control-layers-separator{border-top:1px solid var(--bms-line);}' +
@@ -173,13 +174,13 @@
       '.leaflet-bar:not(.bms-tools) a:hover{background-color:var(--bms-bg2);}' +
 
       // ---- single Tools icon + pop-out menu ----
-      '.bms-tools,.leaflet-touch .bms-tools{position:relative;background:var(--bms-bg);border:1px solid var(--bms-line)!important;' +
+      '.bms-tools,.leaflet-touch .bms-tools{position:relative;background:#111;border:1px solid #111!important;' +
       'border-radius:10px;box-shadow:0 2px 10px rgba(0,0,0,.25);}' +
-      '.bms-tools .bms-tools-toggle{display:flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border:0;' +
-      'border-radius:9px;background:var(--bms-bg);color:#111;cursor:pointer;transition:background .15s;}' +
-      '.bms-tools .bms-tools-toggle:hover{background:var(--bms-bg2);}' +
-      '.bms-tools .bms-tools-toggle.bms-on{background:rgba(245,165,36,.25);color:var(--bms-accent-text);}' +
-      '.bms-tools-menu{display:none;position:absolute;left:calc(100% + 8px);top:-1px;min-width:150px;background:var(--bms-bg);' +
+      '.bms-tools .bms-tools-toggle{display:flex;align-items:center;justify-content:center;width:var(--bms-btn);height:var(--bms-btn);padding:0;border:0;' +
+      'border-radius:9px;background:#111;color:#fff;cursor:pointer;transition:background .15s;}' +
+      '.bms-tools .bms-tools-toggle:hover{background:#333;}' +
+      '.bms-tools .bms-tools-toggle.bms-on{background:var(--bms-accent);color:#111;}' +
+      '.bms-tools-menu{display:none;position:absolute;right:calc(100% + 8px);left:auto;top:-1px;min-width:150px;background:var(--bms-bg);' +
       'border:1px solid var(--bms-line);border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.3);overflow:hidden;z-index:1200;}' +
       '.bms-tools-menu.bms-open{display:flex;flex-direction:column;}' +
       '.bms-tools-menu button{display:flex;align-items:center;gap:9px;font:500 12.5px/1 system-ui,sans-serif;padding:10px 14px 10px 11px;' +
@@ -1017,7 +1018,7 @@
     }
 
     var Tools = L.Control.extend({
-      options: { position: 'topleft' },
+      options: { position: 'topright' },
       onAdd: function () {
         var c = L.DomUtil.create('div', 'leaflet-bar bms-tools');
         L.DomEvent.disableClickPropagation(c);
@@ -1028,7 +1029,7 @@
         toggle.setAttribute('aria-label', 'Tools');
         toggle.setAttribute('aria-expanded', 'false');
         toggle.innerHTML =
-          '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" ' +
+          '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" ' +
           'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
           '<path d="M3 17 17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/></svg>';
 
@@ -1069,7 +1070,7 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.6)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.7)');
   }
 
   function start() {
