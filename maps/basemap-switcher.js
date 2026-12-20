@@ -1,38 +1,11 @@
 /**
- * basemap-switcher.js  (v3: performance-tuned + archaeology / spatial-analysis toolkit)
+ * basemap-switcher.js  (v3.1: performance-tuned + archaeology / spatial-analysis toolkit)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds extra basemaps, overlays and analysis tools to whatever
  * Leaflet map already exists in the plate. No API keys needed.
  * Nothing heavy loads until the plate is visible, and every overlay
  * is OFF by default (it only requests tiles when you switch it on).
- *
- * BASEMAPS
- *   OpenStreetMap (existing), Esri World Imagery, OpenTopoMap,
- *   Sentinel-2 cloudless 2016/2018/2020/2022/2024 (EOX),
- *   NASA MODIS true colour, Esri Wayback snapshots (on demand, cached)
- *
- * OVERLAYS
- *   Terrain  : Hillshade (Esri), Slope and Aspect (computed in the browser
- *              from open Terrarium elevation tiles)
- *   Geology  : Macrostrat; optional GSI Bhukosh (needs a URL, see CONFIG)
- *   Water    : JRC Global Surface Water (occurrence, seasonality), GEBCO
- *   Soil     : ISRIC SoilGrids (pH, clay, sand, organic carbon)
- *   Land     : ESA WorldCover 10 m, Bhuvan LULC 50K, NASA MODIS NDVI,
- *              GHSL built-up (needs a layer name, see CONFIG)
- *   Heritage : OSM historic sites, OSM tanks/ponds/wells, Wikidata
- *              heritage monuments (all fetched live for the map view)
- *   Local    : optional GeoJSON files (HydroRIVERS, taluk boundaries),
- *              optional georeferenced historical maps (Allmaps)
- *   Analysis : site-density heatmap and count-bubble clusters, built
- *              from whatever markers the plate currently shows
- *
- * TOOLS (buttons under the zoom control)
- *   Swipe, Line, Area, Profile (elevation), Elev (click for elevation),
- *   Analyze (nearest-neighbour index, distance to lines, buffer + count)
- *
- * Works with the existing plates without modifying their source.
- * ---------------------------------------------------------------
  */
 (function () {
   'use strict';
@@ -70,21 +43,13 @@
   var WIKIDATA_SPARQL_URL = 'https://query.wikidata.org/sparql';
 
   // --- Optional: fill these in to switch the layer on (empty = layer is skipped) ---
-  // GHSL built-up (JRC). Base URL below is the JRC GeoServer; the exact layer
-  // name for the epoch you want must be copied from the JRC/GHSL "WMS" page.
   var GHSL_WMS_URL = 'https://geospatial.jrc.ec.europa.eu/geoserver/gwc/service/wms';
   var GHSL_LAYER = '';
-  // GSI Bhukosh geology / minerals: paste a WMS URL and layer name if the
-  // service allows browser access.
   var GSI_WMS_URL = '';
   var GSI_LAYER = '';
-  // Allmaps georeferenced historical maps: add {name, id} for each map you
-  // georeferenced or found at allmaps.org (id = Allmaps map id).
   var ALLMAPS = [
     // { name: 'Madurai 1880 (example)', id: 'PASTE_ALLMAPS_ID' }
   ];
-  // Local GeoJSON files (clip them in QGIS first, they are large worldwide).
-  // Paths are relative to the plate html file. Remove a line to drop a layer.
   var LOCAL_LAYERS = [
     { name: 'Rivers — HydroRIVERS, local file', purpose: 'Rivers and settlement links', url: '../data/hydrorivers.geojson',
       style: { color: '#1f78b4', weight: 1.5 }, lines: true },
@@ -98,7 +63,9 @@
   // Options shared by all tile layers: lighter on network and memory.
   var TILE_PERF = {
     updateWhenZooming: false,
-    keepBuffer: 1
+    updateWhenIdle: true,
+    keepBuffer: 0,
+    crossOrigin: true
   };
 
   // ===============================================================
@@ -121,12 +88,27 @@
     });
   }
 
+  function safeHttpUrl(u) {
+    try {
+      var p = new URL(String(u || ''));
+      return (p.protocol === 'https:' || p.protocol === 'http:') ? p.href : '#';
+    } catch (e) { return '#'; }
+  }
+
   function fmtDist(m) {
     return m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(2) + ' km';
   }
 
   function fmtArea(m2) {
     return (m2 / 1e4).toFixed(1) + ' ha (' + (m2 / 1e6).toFixed(3) + ' km²)';
+  }
+
+  function fetchWithTimeout(url, opts, ms) {
+    opts = opts || {};
+    var ctrl = (typeof AbortController === 'function' && !opts.signal) ? new AbortController() : null;
+    var signal = opts.signal || (ctrl ? ctrl.signal : undefined);
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, ms || 9000);
+    return fetch(url, extend(opts, { signal: signal })).finally(function () { clearTimeout(timer); });
   }
 
   var scriptPromises = {};
@@ -188,51 +170,34 @@
     document.head.appendChild(st);
   }
 
-  // ---------------- find the Leaflet map ----------------
   function waitForMap(callback, attempts) {
     attempts = attempts || 0;
     if (attempts > 60) {
       console.warn('[basemap-switcher] No Leaflet map found after waiting');
       return;
     }
-    if (typeof map !== 'undefined' && map && typeof L !== 'undefined' && map instanceof L.Map) {
-      callback(map);
-      return;
-    }
-    if (window.map && typeof L !== 'undefined' && window.map instanceof L.Map) {
-      callback(window.map);
-      return;
-    }
+    var m = (typeof map !== 'undefined' && map instanceof L.Map) ? map :
+            (window.map instanceof L.Map ? window.map : null);
+    if (m) { callback(m); return; }
     setTimeout(function () { waitForMap(callback, attempts + 1); }, 100);
   }
 
-  // ---------------- run only when visible and idle ----------------
   function whenReady(map, fn) {
     var started = false;
-
     function go() {
       if (started) return;
       started = true;
-      if (typeof requestIdleCallback === 'function') {
-        requestIdleCallback(fn, { timeout: 1500 });
-      } else {
-        setTimeout(fn, 200);
-      }
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 1200 });
+      else setTimeout(fn, 150);
     }
-
     var el = map.getContainer();
     if (typeof IntersectionObserver === 'function' && el) {
       var io = new IntersectionObserver(function (entries) {
         for (var i = 0; i < entries.length; i++) {
-          if (entries[i].isIntersecting) {
-            io.disconnect();
-            go();
-            return;
-          }
+          if (entries[i].isIntersecting) { io.disconnect(); go(); return; }
         }
       });
       io.observe(el);
-      setTimeout(function () { io.disconnect(); go(); }, 4000); // safety net
     } else {
       go();
     }
@@ -275,10 +240,21 @@
   }
 
   // ===============================================================
-  // Terrarium elevation tiles: decode, cache, elevation lookup
+  // Terrarium elevation tiles: bounded concurrency + cache
   // ===============================================================
   var terrCache = {};
   var terrKeys = [];
+  var terrActive = 0;
+  var terrQueue = [];
+  var TERR_MAX_CONCURRENCY = 4;
+
+  function drainTerrQueue() {
+    while (terrActive < TERR_MAX_CONCURRENCY && terrQueue.length) {
+      var job = terrQueue.shift();
+      terrActive++;
+      job();
+    }
+  }
 
   function loadTerrTile(z, x, y) {
     var n = Math.pow(2, z);
@@ -286,28 +262,54 @@
     if (y < 0 || y >= n) return Promise.resolve(null);
     var key = z + '/' + x + '/' + y;
     if (terrCache[key]) return terrCache[key];
+
     var p = new Promise(function (resolve) {
-      var img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = function () {
-        try {
-          var c = document.createElement('canvas');
-          c.width = c.height = 256;
-          var ctx = c.getContext('2d', { willReadFrequently: true });
-          ctx.drawImage(img, 0, 0);
-          resolve(ctx.getImageData(0, 0, 256, 256).data);
-        } catch (e) { resolve(null); }
-      };
-      img.onerror = function () { resolve(null); };
-      img.src = TERRARIUM_URL.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+      function run() {
+        var img = new Image();
+        var done = false;
+        var timer = setTimeout(function () {
+          if (done) return;
+          done = true;
+          terrActive--;
+          drainTerrQueue();
+          resolve(null);
+        }, 7000);
+        img.crossOrigin = 'anonymous';
+        img.onload = function () {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          terrActive--;
+          drainTerrQueue();
+          try {
+            var c = document.createElement('canvas');
+            c.width = c.height = 256;
+            var ctx = c.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(img, 0, 0);
+            resolve(ctx.getImageData(0, 0, 256, 256).data);
+          } catch (e) { resolve(null); }
+        };
+        img.onerror = function () {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          terrActive--;
+          drainTerrQueue();
+          resolve(null);
+        };
+        img.src = TERRARIUM_URL.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+      }
+      terrQueue.push(run);
+      drainTerrQueue();
     });
+
     terrCache[key] = p;
     terrKeys.push(key);
-    if (terrKeys.length > 90) delete terrCache[terrKeys.shift()];
+    if (terrKeys.length > 72) delete terrCache[terrKeys.shift()];
     return p;
   }
 
-  function terrElev(d, i) { // i = pixel index
+  function terrElev(d, i) {
     return d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768;
   }
 
@@ -328,7 +330,7 @@
     [2, [26, 150, 65]], [5, [166, 217, 106]], [10, [255, 255, 191]],
     [20, [253, 174, 97]], [35, [215, 25, 28]], [999, [122, 1, 119]]
   ];
-  var ASPECT_COLORS = [ // N, NE, E, SE, S, SW, W, NW
+  var ASPECT_COLORS = [
     [215, 48, 39], [252, 141, 89], [254, 224, 139], [217, 239, 139],
     [145, 207, 96], [26, 152, 80], [69, 117, 180], [145, 191, 219]
   ];
@@ -339,7 +341,7 @@
     var o = img.data;
     var n = Math.pow(2, z);
     var latc = Math.atan(Math.sinh(Math.PI * (1 - 2 * (ty + 0.5) / n))) * 180 / Math.PI;
-    var res = 156543.03392 * Math.cos(latc * Math.PI / 180) / n; // metres per pixel
+    var res = 156543.03392 * Math.cos(latc * Math.PI / 180) / n;
     var el = new Float32Array(65536);
     var i;
     for (i = 0; i < 65536; i++) el[i] = terrElev(d, i);
@@ -353,12 +355,12 @@
     for (var y = 0; y < 256; y++) {
       for (var x = 0; x < 256; x++) {
         var h = E(x, y);
-        if (h <= 0) continue; // sea / no data: leave transparent
+        if (h <= 0) continue;
         var a = E(x - 1, y - 1), b = E(x, y - 1), c = E(x + 1, y - 1);
         var dd = E(x - 1, y), f = E(x + 1, y);
         var g = E(x - 1, y + 1), hh = E(x, y + 1), ii = E(x + 1, y + 1);
         var dzdx = ((c + 2 * f + ii) - (a + 2 * dd + g)) / (8 * res);
-        var dzdy = ((a + 2 * b + c) - (g + 2 * hh + ii)) / (8 * res); // north minus south
+        var dzdy = ((a + 2 * b + c) - (g + 2 * hh + ii)) / (8 * res);
         var slope = Math.atan(Math.sqrt(dzdx * dzdx + dzdy * dzdy)) * 180 / Math.PI;
         var col = null;
         if (kind === 'slope') {
@@ -366,7 +368,7 @@
             if (slope < SLOPE_COLORS[k][0]) { col = SLOPE_COLORS[k][1]; break; }
           }
         } else {
-          if (slope < 0.3) continue; // flat: no meaningful aspect
+          if (slope < 0.3) continue;
           var asp = Math.atan2(dzdy, -dzdx) * 180 / Math.PI;
           if (asp < 0) asp = 90 - asp;
           else if (asp > 90) asp = 360 - asp + 90;
@@ -394,13 +396,12 @@
     });
     return new T({
       maxNativeZoom: 14, maxZoom: 18, opacity: 0.6,
-      updateWhenZooming: false, keepBuffer: 1, attribution: attribution
+      updateWhenZooming: false, updateWhenIdle: true, keepBuffer: 0, attribution: attribution
     });
   }
 
   // ===============================================================
   // Canvas overlay for site-density heatmap and cluster bubbles
-  // (built from the markers the plate currently has on the map)
   // ===============================================================
   function collectPoints(map) {
     var out = [];
@@ -416,6 +417,8 @@
 
   var HEAT_RADIUS = 32;
   var heatLut = null;
+  var heatBrush = null;
+
   function getHeatLut() {
     if (heatLut) return heatLut;
     var c = document.createElement('canvas');
@@ -431,6 +434,21 @@
     ctx.fillRect(0, 0, 1, 256);
     heatLut = ctx.getImageData(0, 0, 1, 256).data;
     return heatLut;
+  }
+
+  function getHeatBrush() {
+    if (heatBrush) return heatBrush;
+    var r = HEAT_RADIUS;
+    var brush = document.createElement('canvas');
+    brush.width = brush.height = r * 2;
+    var bctx = brush.getContext('2d');
+    var g = bctx.createRadialGradient(r, r, 0, r, r, r);
+    g.addColorStop(0, 'rgba(0,0,0,0.25)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    bctx.fillStyle = g;
+    bctx.fillRect(0, 0, r * 2, r * 2);
+    heatBrush = brush;
+    return heatBrush;
   }
 
   function makeCanvasLayer(kind, notify) {
@@ -474,14 +492,7 @@
       _heat: function (c, m, pts, size) {
         var ctx = c.getContext('2d', { willReadFrequently: true });
         var r = HEAT_RADIUS;
-        var brush = document.createElement('canvas');
-        brush.width = brush.height = r * 2;
-        var bctx = brush.getContext('2d');
-        var g = bctx.createRadialGradient(r, r, 0, r, r, r);
-        g.addColorStop(0, 'rgba(0,0,0,0.25)');
-        g.addColorStop(1, 'rgba(0,0,0,0)');
-        bctx.fillStyle = g;
-        bctx.fillRect(0, 0, r * 2, r * 2);
+        var brush = getHeatBrush();
         var shown = 0;
         for (var i = 0; i < pts.length; i++) {
           var p = m.latLngToContainerPoint(pts[i]);
@@ -522,7 +533,7 @@
         ctx.font = 'bold 12px sans-serif';
         Object.keys(cells).forEach(function (k) {
           var cl = cells[k];
-          if (cl.n < 2) return; // single sites are already visible as markers
+          if (cl.n < 2) return;
           var x = cl.x / cl.n, y = cl.y / cl.n;
           var rad = 10 + Math.sqrt(cl.n) * 3;
           ctx.beginPath();
@@ -547,7 +558,6 @@
   function addBasemapSwitcher(map) {
     injectCss();
 
-    // ---------------- notice (short message at bottom of the map) ----------------
     var notice = null;
     function showNotice(text, ms) {
       if (!notice) {
@@ -565,7 +575,6 @@
       notice._timer = setTimeout(function () { notice.style.opacity = '0'; }, ms || 4000);
     }
 
-    // Log one warning (and show one notice) if a layer fails to load
     function warnOnce(layer, label) {
       var warned = false;
       layer.on('tileerror', function () {
@@ -577,25 +586,24 @@
       });
     }
 
-    // ---------------- registries ----------------
     var baseMaps = {}, overlays = {}, baseRegistry = {}, groupOf = {}, ovZ = 10;
     var GRP_BASE = 'Basemaps';
     var GRP_S2 = 'Year-wise comparison: Sentinel-2, oldest to newest';
     var GRP_WB = 'Year-wise comparison: Esri Wayback (release dates), oldest to newest';
-    // Layer names shown in the control: title, with a short "why view this" line under it
+
     function label(title, purpose) {
       return title + '<span class="bms-purpose">(' + purpose + ')</span>';
     }
     function addBase(title, layer, purpose, group) {
       var key = label(title, purpose);
       baseMaps[key] = layer;
-      baseRegistry[title] = layer;      // plain title, used by the Swipe tool
+      baseRegistry[title] = layer;
       groupOf[key] = group || GRP_BASE;
-      if (layer.setZIndex) layer.setZIndex(1);   // all basemaps at the bottom
+      if (layer.setZIndex) layer.setZIndex(1);
     }
     function addOverlay(title, layer, purpose) {
       overlays[label(title, purpose)] = layer;
-      if (layer.setZIndex) layer.setZIndex(ovZ++); // overlays always above basemaps
+      if (layer.setZIndex) layer.setZIndex(ovZ++);
     }
 
     // ---------------- Basemaps ----------------
@@ -607,7 +615,6 @@
       }
     );
 
-    // Detect the existing base layer (usually OSM)
     var existingBase = null;
     map.eachLayer(function (layer) {
       if (layer instanceof L.TileLayer && !existingBase) {
@@ -633,13 +640,12 @@
     warnOnce(gibsTrue, 'NASA MODIS true colour');
     addBase('NASA MODIS true colour', gibsTrue, 'Regional landscape context');
 
-    // Sentinel-2 cloudless mosaics, one per year (compare change over time)
     var sentinelLayers = [];
     SENTINEL_YEARS.forEach(function (yr) {
       var s2 = tile(
         'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-' + yr + '_3857/default/g/{z}/{y}/{x}.jpg',
         {
-          attribution: 'Sentinel-2 cloudless ' + yr + ' — https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data ' + yr + ')',
+          attribution: 'Sentinel-2 cloudless ' + yr + ' — https://s2maps.eu by EOX IT Services GmbH',
           maxZoom: 18, maxNativeZoom: SENTINEL_MAX_ZOOM
         }
       );
@@ -654,14 +660,13 @@
       { attribution: 'Hillshade: Esri, USGS, NOAA', maxZoom: 18, maxNativeZoom: 15, opacity: 0.5 }
     ), 'Reveals mounds and terraces');
 
-    var terrAttr = 'Slope/aspect computed in the browser from Terrarium elevation tiles (open data: SRTM, ' +
-      'NASADEM and others, hosted by Mapzen/AWS)';
+    var terrAttr = 'Slope/aspect computed in the browser from Terrarium elevation tiles (SRTM/NASADEM via Mapzen/AWS)';
     addOverlay('Slope — open DEM', makeTerrainLayer('slope', terrAttr), 'Steepness affecting settlement choice');
     addOverlay('Aspect — open DEM', makeTerrainLayer('aspect', terrAttr), 'Direction sites face');
 
     // ---------------- Overlays: geology ----------------
     var geology = tile('https://tiles.macrostrat.org/carto/{z}/{x}/{y}.png', {
-      attribution: 'Geology: Macrostrat (CC BY 4.0) and original map providers', maxZoom: 18, opacity: 0.6
+      attribution: 'Geology: Macrostrat (CC BY 4.0)', maxZoom: 18, opacity: 0.6
     });
     warnOnce(geology, 'Macrostrat geology');
     addOverlay('Geology — Macrostrat', geology, 'Rock types, raw materials');
@@ -684,10 +689,10 @@
     addOverlay('Bathymetry — GEBCO', gebco, 'Ancient shorelines and shelf');
 
     var gswOcc = tile('https://storage.googleapis.com/global-surface-water/maptiles/occurrence/{z}/{x}/{y}.png', {
-      attribution: 'Surface water: EC JRC / Google (Pekel et al. 2016)', maxZoom: 18, maxNativeZoom: 13, opacity: 0.8
+      attribution: 'Surface water: EC JRC / Google', maxZoom: 18, maxNativeZoom: 13, opacity: 0.8
     });
     var gswSea = tile('https://storage.googleapis.com/global-surface-water/maptiles/seasonality/{z}/{x}/{y}.png', {
-      attribution: 'Surface water: EC JRC / Google (Pekel et al. 2016)', maxZoom: 18, maxNativeZoom: 13, opacity: 0.8
+      attribution: 'Surface water: EC JRC / Google', maxZoom: 18, maxNativeZoom: 13, opacity: 0.8
     });
     warnOnce(gswOcc, 'JRC surface water occurrence');
     warnOnce(gswSea, 'JRC surface water seasonality');
@@ -740,7 +745,6 @@
       addOverlay('Built-up surface — GHSL', ghsl, 'Modern urban encroachment');
     }
 
-    // Georeferenced historical maps (Allmaps), if any ids are configured
     ALLMAPS.forEach(function (am) {
       if (!am || !am.id || am.id.indexOf('PASTE') === 0) return;
       var hm = tile('https://allmaps.xyz/maps/' + am.id + '/{z}/{x}/{y}.png', {
@@ -750,8 +754,7 @@
       addOverlay('Historic map: ' + am.name, hm, 'Old maps, vanished features');
     });
 
-    // ---------------- Overlays: live heritage data (OSM + Wikidata) ----------------
-    // Generic helper: layer group that fetches data for the map view when switched on.
+    // ---------------- Overlays: live heritage data ----------------
     function liveLayer(opts) {
       var group = L.layerGroup();
       var lastBounds = null, timer = null, ctrl = null, active = false;
@@ -766,7 +769,7 @@
           return;
         }
         var b = map.getBounds();
-        if (lastBounds && lastBounds.contains(b)) return; // already have this area
+        if (lastBounds && lastBounds.contains(b)) return;
         var fb = b.pad(0.25);
         if (ctrl && ctrl.abort) ctrl.abort();
         ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
@@ -787,7 +790,7 @@
         }).catch(function (err) {
           if (err && err.name === 'AbortError') return;
           console.warn('[basemap-switcher] ' + opts.label + ' failed', err);
-          showNotice('Could not load ' + opts.label + ' (service busy or offline).', 5000);
+          showNotice('Could not load ' + opts.label + ' (service busy, timed out, or offline).', 5000);
         });
       }
 
@@ -804,8 +807,8 @@
 
     function overpass(body, bbox, signal) {
       var bb = [bbox.getSouth(), bbox.getWest(), bbox.getNorth(), bbox.getEast()].join(',');
-      var q = '[out:json][timeout:25];(' + body.replace(/\{bbox\}/g, '(' + bb + ')') + ');out center 400;';
-      return fetch(OVERPASS_URL + '?data=' + encodeURIComponent(q), { signal: signal })
+      var q = '[out:json][timeout:20];(' + body.replace(/\{bbox\}/g, '(' + bb + ')') + ');out center 400;';
+      return fetchWithTimeout(OVERPASS_URL + '?data=' + encodeURIComponent(q), { signal: signal }, 12000)
         .then(function (r) { if (!r.ok) throw new Error('Overpass ' + r.status); return r.json(); })
         .then(function (j) {
           var out = [];
@@ -818,7 +821,7 @@
             var html = '<b>' + esc(t.name || t['name:en'] || kind) + '</b><br>' + esc(kind) +
               (t.start_date ? '<br>Date: ' + esc(t.start_date) : '') +
               (t.heritage_operator ? '<br>Heritage: ' + esc(t.heritage_operator) : '') +
-              '<br><a target="_blank" rel="noopener" href="https://www.openstreetmap.org/' + e.type + '/' + e.id + '">OSM ' + e.type + ' ' + e.id + '</a>';
+              '<br><a target="_blank" rel="noopener" href="https://www.openstreetmap.org/' + encodeURIComponent(e.type) + '/' + encodeURIComponent(e.id) + '">OSM ' + esc(e.type) + ' ' + esc(e.id) + '</a>';
             out.push({ lat: lat, lng: lng, html: html });
           });
           return out;
@@ -849,18 +852,19 @@
           ' ?item wdt:P1435 ?d .' +
           ' SERVICE wikibase:label { bd:serviceParam wikibase:language "en". ?item rdfs:label ?itemLabel . ?d rdfs:label ?dl . }' +
           '} GROUP BY ?item ?itemLabel ?coord LIMIT 500';
-        return fetch(WIKIDATA_SPARQL_URL + '?format=json&query=' + encodeURIComponent(sparql), { signal: sig })
+        return fetchWithTimeout(WIKIDATA_SPARQL_URL + '?format=json&query=' + encodeURIComponent(sparql), { signal: sig }, 12000)
           .then(function (r) { if (!r.ok) throw new Error('Wikidata ' + r.status); return r.json(); })
           .then(function (j) {
             var out = [];
             ((j.results && j.results.bindings) || []).forEach(function (b) {
               var m = /Point\(([-\d.eE]+) ([-\d.eE]+)\)/.exec(b.coord && b.coord.value);
               if (!m) return;
+              var href = safeHttpUrl(b.item && b.item.value);
               out.push({
                 lat: parseFloat(m[2]), lng: parseFloat(m[1]),
                 html: '<b>' + esc(b.itemLabel && b.itemLabel.value) + '</b><br>' +
                   esc(b.desig && b.desig.value) +
-                  '<br><a target="_blank" rel="noopener" href="' + esc(b.item.value) + '">Wikidata entry</a>'
+                  '<br><a target="_blank" rel="noopener" href="' + esc(href) + '">Wikidata entry</a>'
               });
             });
             return out;
@@ -878,7 +882,7 @@
       holder.on('add', function () {
         if (loaded) return;
         loaded = true;
-        fetch(cfg.url)
+        fetchWithTimeout(cfg.url, {}, 8000)
           .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
           .then(function (data) {
             var gj = L.geoJSON(data, {
@@ -888,7 +892,7 @@
                 Object.keys(p).slice(0, 8).forEach(function (k) { rows.push('<b>' + esc(k) + '</b>: ' + esc(p[k])); });
                 if (rows.length) lyr.bindPopup(rows.join('<br>'));
                 lyr._bmsOwn = true;
-                if (cfg.lines) lyr._bmsLines = true; // usable in "distance to lines"
+                if (cfg.lines) lyr._bmsLines = true;
               }
             });
             holder.addLayer(gj);
@@ -901,13 +905,11 @@
       addOverlay(cfg.name, holder, cfg.purpose || 'Local reference layer');
     });
 
-    // ---------------- Overlays: analysis (from the plate's markers) ----------------
+    // ---------------- Overlays: analysis ----------------
     addOverlay('Site density heatmap', makeCanvasLayer('heat', showNotice), 'Where sites concentrate');
     addOverlay('Site clusters', makeCanvasLayer('cluster', showNotice), 'Site counts by area');
 
     // ---------------- Layers control ----------------
-    // Layers control with group headers (Leaflet has none built in) and fixed
-    // z-order (basemaps below, overlays above, however late a layer is added).
     var GroupedLayers = L.Control.Layers.extend({
       initialize: function (b, o, opts, groups) {
         this._groupOf = groups;
@@ -932,11 +934,10 @@
       { position: 'topright', collapsed: true, autoZIndex: false }, groupOf);
     layersControl.addTo(map);
 
-    // ---------------- Esri Wayback (historical imagery), on demand ----------------
-    // Release dates are MAP PUBLICATION dates, not image capture dates.
+    // ---------------- Esri Wayback (on demand) ----------------
     function waybackLayer(rel) {
       var layer = tile(WAYBACK_TILE_URL.replace('{rel}', rel), {
-        attribution: 'Tiles © Esri World Imagery Wayback — Esri, Maxar, Earthstar Geographics, and the GIS User Community',
+        attribution: 'Tiles © Esri World Imagery Wayback',
         maxZoom: 18, maxNativeZoom: 18
       });
       warnOnce(layer, 'Wayback release ' + rel);
@@ -969,7 +970,7 @@
         return waybackPromise;
       }
       if (typeof fetch !== 'function') { waybackPromise = Promise.resolve(); return waybackPromise; }
-      waybackPromise = fetch(WAYBACK_CONFIG_URL)
+      waybackPromise = fetchWithTimeout(WAYBACK_CONFIG_URL, {}, 8000)
         .then(function (r) { return r.json(); })
         .then(function (cfg) {
           var chosen = pickWaybackItems(cfg);
@@ -997,7 +998,6 @@
       evs.forEach(function (ev) { ctl.addEventListener(ev, trigger, { passive: true }); });
     }
 
-    // ---------------- Blurry Sentinel-2 fix when zoomed in ----------------
     function handOffIfTooZoomed() {
       if (map.getZoom() <= SENTINEL_MAX_ZOOM) return;
       for (var i = 0; i < sentinelLayers.length; i++) {
@@ -1017,7 +1017,6 @@
     // ===============================================================
     var container = map.getContainer();
 
-    // ---- floating panel ----
     var panel = L.DomUtil.create('div', 'bms-panel', container);
     panel.style.display = 'none';
     L.DomEvent.disableClickPropagation(panel);
@@ -1045,10 +1044,9 @@
       r.innerHTML = html;
     }
 
-    // ---- shared drawing state ----
-    var mode = null;            // null | 'line' | 'area' | 'profile' | 'elev'
-    var drawKind = 'line';      // what the current drawing is (kept after Finish)
-    var pts = [];               // drawn vertices (LatLng)
+    var mode = null;
+    var drawKind = 'line';
+    var pts = [];
     var drawGroup = L.layerGroup().addTo(map);
     var shape = null, bufferShape = null;
     var dblZoomWas = map.doubleClickZoom && map.doubleClickZoom.enabled();
@@ -1098,7 +1096,7 @@
       return d;
     }
 
-    function ringArea(arr) { // spherical polygon area in m2
+    function ringArea(arr) {
       var R = 6378137, a = 0, n = arr.length;
       for (var i = 0; i < n; i++) {
         var p1 = arr[i], p2 = arr[(i + 1) % n];
@@ -1232,7 +1230,10 @@
     function swipeSetLayer(name) {
       if (swipeState.layer) { map.removeLayer(swipeState.layer); swipeState.layer = null; }
       var src = baseRegistry[name];
-      if (!src) return;
+      if (!src || !src._url || typeof src.constructor !== 'function') {
+        if (src) showNotice('Swipe supports URL tile basemaps only for "' + name + '".', 3500);
+        return;
+      }
       var clone = new src.constructor(src._url, extend(src.options, { zIndex: 5 }));
       swipeState.layer = clone;
       clone.on('load', swipeUpdate);
@@ -1335,7 +1336,7 @@
         var fc = turf.featureCollection(P.map(function (p) { return turf.point([p.lng, p.lat]); }));
         var hull = turf.convex(fc);
         if (!hull) { setResult('Points do not form an area (all in a line).'); return; }
-        var A = turf.area(hull); // m2, convex hull of the sites
+        var A = turf.area(hull);
         var lat0 = P.reduce(function (s, p) { return s + p.lat; }, 0) / P.length;
         var kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110540;
         var xs = P.map(function (p) { return p.lng * kx; }), ys = P.map(function (p) { return p.lat * ky; });
@@ -1359,8 +1360,7 @@
           '<br>Mean nearest-neighbour distance: ' + fmtDist(dObs) +
           '<br>Expected if random: ' + fmtDist(dExp) +
           '<br>R = <b>' + R.toFixed(2) + '</b>, z = ' + z.toFixed(2) + '<br>Pattern: <b>' + verdict + '</b> (95%)' +
-          '<br><small>Area = convex hull of the sites. R&lt;1 clustered, R&asymp;1 random, R&gt;1 dispersed. ' +
-          'Edge effects and the hull choice affect R.</small>');
+          '<br><small>Area = convex hull of the sites. R&lt;1 clustered, R&asymp;1 random, R&gt;1 dispersed.</small>');
       }).catch(function () { setResult('Could not load the analysis library (offline?).'); });
     }
 
@@ -1400,9 +1400,7 @@
           ' | line layers: ' + lines.length + ' (' + nv + ' vertices)' +
           '<br>Mean <b>' + fmtDist(mean) + '</b>, median <b>' + fmtDist(median(dists)) + '</b>' +
           '<br>Min ' + fmtDist(Math.min.apply(null, dists)) + ', max ' + fmtDist(Math.max.apply(null, dists)) +
-          '<br>Within 500 m: ' + within(500) + '%, 1 km: ' + within(1000) + '%, 2 km: ' + within(2000) + '%' +
-          '<br><small>Uses every visible line layer (including boundaries drawn as lines), so switch off ' +
-          'non-river lines first.</small>');
+          '<br>Within 500 m: ' + within(500) + '%, 1 km: ' + within(1000) + '%, 2 km: ' + within(2000) + '%');
       }
       step();
     }
@@ -1446,7 +1444,6 @@
         ]);
     }
 
-    // ---- toolbar ----
     var Tools = L.Control.extend({
       options: { position: 'topleft' },
       onAdd: function () {
@@ -1472,10 +1469,9 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, overlays and tools added');
+    console.log('[basemap-switcher] Basemaps, overlays and tools added (v3.1)');
   }
 
-  // Start: find the map, then wait until it is visible and the browser is idle
   function start() {
     waitForMap(function (map) {
       whenReady(map, function () { addBasemapSwitcher(map); });
