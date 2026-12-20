@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.5: dark theme; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.6: light theme, single Tools menu; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -144,69 +144,74 @@
   }
 
   function injectCss() {
-    var layersIcon = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e6edf3' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 8 12 13l9.5-5z'/%3E%3Cpath d='m2.5 12.5 9.5 5 9.5-5'/%3E%3Cpath d='m2.5 16.5 9.5 5 9.5-5' opacity='.6'/%3E%3C/svg%3E\")";
+    var layersIcon = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23111' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 8 12 13l9.5-5z'/%3E%3Cpath d='m2.5 12.5 9.5 5 9.5-5'/%3E%3Cpath d='m2.5 16.5 9.5 5 9.5-5' opacity='.6'/%3E%3C/svg%3E\")";
     var css =
-      // ---- palette ----
-      ':root{--bms-bg:#1b222a;--bms-bg2:#252e38;--bms-line:#33414e;--bms-text:#e6edf3;--bms-mute:#8b98a5;--bms-accent:#f5a524;}' +
+      // ---- palette (light) ----
+      ':root{--bms-bg:#fff;--bms-bg2:#f1f3f5;--bms-line:#d5dbe1;--bms-text:#1f2933;--bms-mute:#6b7785;--bms-accent:#f5a524;--bms-accent-text:#8a5200;}' +
 
-      // ---- layers control (the icon and the list) ----
+      // ---- layers control ----
       '.leaflet-control-layers,.leaflet-touch .leaflet-control-layers{background:var(--bms-bg);color:var(--bms-text);' +
-      'border:1px solid var(--bms-line);border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.45);font:12.5px/1.35 system-ui,sans-serif;}' +
+      'border:1px solid var(--bms-line);border-radius:10px;box-shadow:0 2px 10px rgba(0,0,0,.25);font:12.5px/1.35 system-ui,sans-serif;}' +
       '.leaflet-control-layers .leaflet-control-layers-toggle,.leaflet-retina .leaflet-control-layers .leaflet-control-layers-toggle{' +
       'width:36px;height:36px;border-radius:9px;background-color:var(--bms-bg);background-image:' + layersIcon + ';background-size:20px 20px;' +
       'background-repeat:no-repeat;background-position:center;transition:background-color .15s;}' +
       '.leaflet-control-layers .leaflet-control-layers-toggle:hover{background-color:var(--bms-bg2);}' +
       '.leaflet-control-layers-expanded{padding:6px 10px 8px 6px;}' +
-      '.leaflet-control-layers-list{max-height:62vh;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#46586a transparent;}' +
+      '.leaflet-control-layers-list{max-height:62vh;overflow-y:auto;scrollbar-width:thin;}' +
       '.leaflet-control-layers-separator{border-top:1px solid var(--bms-line);}' +
       '.leaflet-control-layers label{display:block;margin:1px 0;padding:4px 8px;border-radius:6px;cursor:pointer;}' +
       '.leaflet-control-layers label:hover{background:var(--bms-bg2);}' +
-      '.leaflet-control-layers label:has(input:checked){background:rgba(245,165,36,.14);color:#ffd48a;}' +
-      '.leaflet-control-layers-selector{accent-color:var(--bms-accent);}' +
+      '.leaflet-control-layers label:has(input:checked){background:rgba(245,165,36,.18);color:var(--bms-accent-text);}' +
+      '.leaflet-control-layers-selector{accent-color:#e08a00;}' +
       '.bms-purpose{display:block;margin-left:20px;font-size:11px;font-style:normal;color:var(--bms-mute);line-height:1.3;}' +
-      '.bms-group{font:600 10.5px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#9fb1c1;' +
-      'background:var(--bms-bg2);border-left:3px solid var(--bms-accent);padding:5px 8px;margin:8px 0 4px -6px;white-space:normal;line-height:1.3;border-radius:0 5px 5px 0;}' +
+      '.bms-group{font:600 10.5px system-ui,sans-serif;letter-spacing:.05em;text-transform:uppercase;color:#fff;' +
+      'background:#546e7a;padding:5px 8px;margin:8px 0 4px -6px;white-space:normal;line-height:1.3;border-radius:0 5px 5px 0;}' +
 
       // ---- zoom buttons to match ----
-      ".leaflet-bar:not(.bms-tools),.leaflet-touch .leaflet-bar:not(.bms-tools){border:1px solid var(--bms-line);border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.45);overflow:hidden;}" +
-      ".leaflet-bar:not(.bms-tools) a,.leaflet-bar:not(.bms-tools) a:hover{background-color:var(--bms-bg);color:var(--bms-text);border-bottom:1px solid var(--bms-line);}" +
-      ".leaflet-bar:not(.bms-tools) a:hover{background-color:var(--bms-bg2);}" +
-      ".leaflet-bar:not(.bms-tools) a.leaflet-disabled{background-color:var(--bms-bg);color:#55616d;}" +
+      '.leaflet-bar:not(.bms-tools),.leaflet-touch .leaflet-bar:not(.bms-tools){border:1px solid var(--bms-line);border-radius:10px;box-shadow:0 2px 10px rgba(0,0,0,.25);overflow:hidden;}' +
+      '.leaflet-bar:not(.bms-tools) a{background-color:var(--bms-bg);color:#111;border-bottom:1px solid var(--bms-line);}' +
+      '.leaflet-bar:not(.bms-tools) a:hover{background-color:var(--bms-bg2);}' +
 
-      // ---- toolbar ----
-      '.bms-tools{display:flex;flex-direction:column;background:var(--bms-bg);border:1px solid var(--bms-line)!important;' +
-      'border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.45);overflow:hidden;}' +
-      '.bms-tools button{display:flex;align-items:center;gap:8px;font:500 12.5px/1 system-ui,sans-serif;padding:9px 12px 9px 10px;' +
-      'border:0;border-bottom:1px solid var(--bms-line);border-left:3px solid transparent;background:transparent;color:var(--bms-text);' +
-      'cursor:pointer;text-align:left;min-width:104px;transition:background .15s,color .15s;}' +
-      '.bms-tools button svg{flex:none;opacity:.9;}' +
-      '.bms-tools button:last-child{border-bottom:0;}' +
-      '.bms-tools button:hover{background:var(--bms-bg2);}' +
-      '.bms-tools button.bms-on{background:rgba(245,165,36,.16);color:#ffd48a;border-left-color:var(--bms-accent);}' +
+      // ---- single Tools icon + pop-out menu ----
+      '.bms-tools,.leaflet-touch .bms-tools{position:relative;background:var(--bms-bg);border:1px solid var(--bms-line)!important;' +
+      'border-radius:10px;box-shadow:0 2px 10px rgba(0,0,0,.25);}' +
+      '.bms-tools .bms-tools-toggle{display:flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border:0;' +
+      'border-radius:9px;background:var(--bms-bg);color:#111;cursor:pointer;transition:background .15s;}' +
+      '.bms-tools .bms-tools-toggle:hover{background:var(--bms-bg2);}' +
+      '.bms-tools .bms-tools-toggle.bms-on{background:rgba(245,165,36,.25);color:var(--bms-accent-text);}' +
+      '.bms-tools-menu{display:none;position:absolute;left:calc(100% + 8px);top:-1px;min-width:150px;background:var(--bms-bg);' +
+      'border:1px solid var(--bms-line);border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.3);overflow:hidden;z-index:1200;}' +
+      '.bms-tools-menu.bms-open{display:flex;flex-direction:column;}' +
+      '.bms-tools-menu button{display:flex;align-items:center;gap:9px;font:500 12.5px/1 system-ui,sans-serif;padding:10px 14px 10px 11px;' +
+      'border:0;border-bottom:1px solid var(--bms-line);border-left:3px solid transparent;background:var(--bms-bg);color:var(--bms-text);' +
+      'cursor:pointer;text-align:left;white-space:nowrap;transition:background .15s;}' +
+      '.bms-tools-menu button svg{flex:none;}' +
+      '.bms-tools-menu button:last-child{border-bottom:0;}' +
+      '.bms-tools-menu button:hover{background:var(--bms-bg2);}' +
+      '.bms-tools-menu button.bms-on{background:rgba(245,165,36,.18);color:var(--bms-accent-text);border-left-color:var(--bms-accent);font-weight:600;}' +
       '.bms-tools button:focus-visible{outline:2px solid var(--bms-accent);outline-offset:-2px;}' +
 
       // ---- tool panel (measure, elevation, swipe) ----
       '.bms-panel{position:absolute;left:10px;bottom:30px;z-index:1000;width:300px;max-width:calc(100% - 90px);' +
-      'background:rgba(27,34,42,.97);color:var(--bms-text);border:1px solid var(--bms-line);border-radius:10px;' +
-      'box-shadow:0 4px 14px rgba(0,0,0,.5);font:12.5px/1.5 system-ui,sans-serif;}' +
+      'background:rgba(255,255,255,.97);color:var(--bms-text);border:1px solid var(--bms-line);border-radius:10px;' +
+      'box-shadow:0 2px 10px rgba(0,0,0,.3);font:12.5px/1.5 system-ui,sans-serif;}' +
       '.bms-panel-title{font-weight:600;padding:8px 12px;border-bottom:1px solid var(--bms-line);border-left:3px solid var(--bms-accent);' +
       'border-radius:10px 10px 0 0;}' +
-      '.bms-panel-body{padding:9px 12px;max-height:40vh;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#46586a transparent;}' +
-      '.bms-panel-body b{color:#fff;}' +
+      '.bms-panel-body{padding:9px 12px;max-height:40vh;overflow-y:auto;scrollbar-width:thin;}' +
       '.bms-panel-body small{color:var(--bms-mute);}' +
-      '.bms-panel-body select,.bms-panel-body input{font:12.5px system-ui,sans-serif;max-width:100%;background:var(--bms-bg2);' +
+      '.bms-panel-body select,.bms-panel-body input{font:12.5px system-ui,sans-serif;max-width:100%;background:#fff;' +
       'color:var(--bms-text);border:1px solid var(--bms-line);border-radius:5px;padding:3px 6px;}' +
       '.bms-panel-btns{display:flex;flex-wrap:wrap;gap:6px;padding:8px 12px;border-top:1px solid var(--bms-line);}' +
       '.bms-panel-btns button{font:500 12px system-ui,sans-serif;padding:4px 11px;cursor:pointer;color:var(--bms-text);' +
       'background:var(--bms-bg2);border:1px solid var(--bms-line);border-radius:6px;}' +
-      '.bms-panel-btns button:hover{border-color:var(--bms-accent);color:#ffd48a;}' +
+      '.bms-panel-btns button:hover{border-color:var(--bms-accent);color:var(--bms-accent-text);}' +
       '.bms-res{margin-top:6px;padding-top:6px;border-top:1px dashed var(--bms-line);}' +
 
       // ---- swipe handle ----
       '.bms-swipe{position:absolute;top:0;bottom:0;width:4px;margin-left:-2px;background:#fff;' +
       'box-shadow:0 0 4px rgba(0,0,0,.6);z-index:1000;cursor:ew-resize;touch-action:none;}' +
       '.bms-swipe:after{content:"\\21C6";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);' +
-      'width:30px;height:30px;line-height:30px;text-align:center;border-radius:50%;background:var(--bms-bg);color:var(--bms-text);' +
+      'width:30px;height:30px;line-height:30px;text-align:center;border-radius:50%;background:#fff;color:#111;' +
       'box-shadow:0 0 4px rgba(0,0,0,.6);font-size:16px;}';
     var st = document.createElement('style');
     st.textContent = css;
@@ -618,10 +623,12 @@
     var swipeState = { on: false, layer: null, div: null, pos: 0.5 };
 
     var toolButtons = {};
+    var toolsToggle = null;
     function setActive(id) {
       Object.keys(toolButtons).forEach(function (k) {
         toolButtons[k].className = (k === id) ? 'bms-on' : '';
       });
+      if (toolsToggle) toolsToggle.className = 'bms-tools-toggle' + (id ? ' bms-on' : '');
     }
 
     function stopMode() {
@@ -734,7 +741,7 @@
           prev = v;
         });
         setResult(
-          '<canvas id="bms-prof" width="270" height="110" style="width:100%;background:#121820;border:1px solid #33414e;border-radius:6px"></canvas>' +
+          '<canvas id="bms-prof" width="270" height="110" style="width:100%;background:#fafafa;border:1px solid #ddd;border-radius:6px"></canvas>' +
           '<br>Min <b>' + Math.round(min) + ' m</b>, max <b>' + Math.round(max) + ' m</b>, ' +
           'gain <b>' + Math.round(gain) + ' m</b>, loss <b>' + Math.round(loss) + ' m</b> over ' + fmtDist(total) +
           '<br><small>Approximate, from open DEM tiles; small gain/loss values are noise.</small>');
@@ -750,9 +757,9 @@
         });
         ctx.lineTo(W - pad, H - pad);
         ctx.closePath();
-        ctx.fillStyle = 'rgba(74,222,128,.28)';
+        ctx.fillStyle = 'rgba(46,125,50,.35)';
         ctx.fill();
-        ctx.strokeStyle = '#4ade80';
+        ctx.strokeStyle = '#2e7d32';
         ctx.lineWidth = 1.5;
         ctx.stroke();
       });
@@ -1014,6 +1021,30 @@
       onAdd: function () {
         var c = L.DomUtil.create('div', 'leaflet-bar bms-tools');
         L.DomEvent.disableClickPropagation(c);
+
+        var toggle = toolsToggle = L.DomUtil.create('button', 'bms-tools-toggle', c);
+        toggle.type = 'button';
+        toggle.title = 'Tools: measure, elevation, compare';
+        toggle.setAttribute('aria-label', 'Tools');
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.innerHTML =
+          '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" ' +
+          'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<path d="M3 17 17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/></svg>';
+
+        var menu = L.DomUtil.create('div', 'bms-tools-menu', c);
+        function closeMenu() {
+          menu.className = 'bms-tools-menu';
+          toggle.setAttribute('aria-expanded', 'false');
+        }
+        toggle.onclick = function () {
+          var open = menu.className.indexOf('bms-open') === -1;
+          menu.className = 'bms-tools-menu' + (open ? ' bms-open' : '');
+          toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        };
+        map.on('click movestart', closeMenu);
+        document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') closeMenu(); });
+
         [
           ['line', 'Distance', function () { startMode('line'); }, 'Measure distance along a line',
             icon('<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M6.6 16.4 17.4 7.6"/>')],
@@ -1026,11 +1057,11 @@
           ['swipe', 'Swipe', startSwipe, 'Compare two imagery layers side by side',
             icon('<path d="M12 3v18"/><path d="M8 8l-4 4 4 4"/><path d="M16 8l4 4-4 4"/>')]
         ].forEach(function (t) {
-          var b = L.DomUtil.create('button', '', c);
+          var b = L.DomUtil.create('button', '', menu);
           b.type = 'button';
           b.innerHTML = t[4] + '<span>' + t[1] + '</span>';
           b.title = t[3];
-          b.onclick = t[2];
+          b.onclick = function () { closeMenu(); t[2](); };
           toolButtons[t[0]] = b;
         });
         return c;
@@ -1038,7 +1069,7 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.5)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.6)');
   }
 
   function start() {
