@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.9: PNG/PDF download in the Tools menu; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.10: Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -184,7 +184,7 @@
       '.bms-tools .bms-tools-toggle:hover{background:#333;}' +
       '.bms-tools .bms-tools-toggle.bms-on{background:var(--bms-accent);color:#111;}' +
       '.bms-tools-menu{display:none;position:absolute;right:calc(100% + 8px);left:auto;top:-1px;min-width:150px;background:var(--bms-bg);' +
-      'border:1px solid var(--bms-line);border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.3);overflow:hidden;z-index:1200;}' +
+      'border:1px solid var(--bms-line);border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.3);overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;z-index:1200;}' +
       '.bms-tools-menu.bms-open{display:flex;flex-direction:column;}' +
       '.bms-tools-menu button{display:flex;align-items:center;gap:9px;font:500 12.5px/1 system-ui,sans-serif;padding:10px 14px 10px 11px;' +
       'border:0;border-bottom:1px solid var(--bms-line);border-left:3px solid transparent;background:var(--bms-bg);color:var(--bms-text);' +
@@ -210,6 +210,8 @@
       'background:var(--bms-bg2);border:1px solid var(--bms-line);border-radius:6px;}' +
       '.bms-panel-btns button:hover{border-color:var(--bms-accent);color:var(--bms-accent-text);}' +
       '.bms-res{margin-top:6px;padding-top:6px;border-top:1px dashed var(--bms-line);}' +
+
+      '@media (max-height:480px){.bms-tools-menu button{padding:7px 12px 7px 10px;}}' +
 
       // ---- hide controls while the map is captured for download ----
       '.bms-capturing .leaflet-control-layers,.bms-capturing .bms-tools,.bms-capturing .bms-panel,' +
@@ -1052,10 +1054,15 @@
           menu.className = 'bms-tools-menu';
           toggle.setAttribute('aria-expanded', 'false');
         }
+        function fitMenu() {
+          var room = container.getBoundingClientRect().bottom - c.getBoundingClientRect().top - 12;
+          menu.style.maxHeight = Math.max(110, Math.floor(room)) + 'px';
+        }
         toggle.onclick = function () {
           var open = menu.className.indexOf('bms-open') === -1;
           menu.className = 'bms-tools-menu' + (open ? ' bms-open' : '');
           toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+          if (open) { fitMenu(); menu.scrollTop = 0; }
         };
         map.on('click movestart', closeMenu);
         document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') closeMenu(); });
@@ -1251,7 +1258,7 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.9)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.10)');
   }
 
   function start() {
