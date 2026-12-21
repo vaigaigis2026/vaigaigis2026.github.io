@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.11: Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.13: reliable download with visible progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -46,6 +46,8 @@
   // Or set an explicit path/URL, e.g. '../js/map-export.js'
   var MAP_EXPORT_URL = '';
   var SELF_SRC = (document.currentScript && document.currentScript.src) || '';
+  // Give up on a stuck map capture after this long (large plates can take a while)
+  var EXPORT_TIMEOUT_MS = 120000;
 
   // --- PDF library for the Download PDF item (loaded only when used) ---
   var JSPDF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
@@ -218,6 +220,14 @@
       '.bms-res{margin-top:6px;padding-top:6px;border-top:1px dashed var(--bms-line);}' +
 
       '@media (max-height:480px){.bms-tools-menu button{padding:7px 12px 7px 10px;}}' +
+
+      // ---- export status message (attached to the page, not the map, so it is never captured) ----
+      '.bms-exp-status{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:2147483000;display:flex;align-items:center;gap:12px;' +
+      'max-width:min(580px,92vw);padding:10px 14px;border-radius:10px;background:#111;color:#fff;font:13px/1.45 system-ui,sans-serif;' +
+      'box-shadow:0 4px 18px rgba(0,0,0,.45);border-left:4px solid var(--bms-accent);}' +
+      '.bms-exp-status.bms-ok{border-left-color:#3fb950;}' +
+      '.bms-exp-status.bms-err{border-left-color:#e5484d;}' +
+      '.bms-exp-status button{flex:none;background:transparent;border:1px solid #666;color:#fff;border-radius:6px;padding:2px 9px;cursor:pointer;font:12px system-ui,sans-serif;}' +
 
       // ---- hide controls while the map is captured for download ----
       '.bms-capturing .leaflet-control-layers,.bms-capturing .bms-tools,.bms-capturing .bms-panel,' +
@@ -1047,7 +1057,7 @@
 
         var toggle = toolsToggle = L.DomUtil.create('button', 'bms-tools-toggle', c);
         toggle.type = 'button';
-        toggle.title = 'Tools: measure, elevation, compare, full screen, download';
+        toggle.title = 'Tools: measure, elevation, compare, full screen, zoom speed, download';
         toggle.setAttribute('aria-label', 'Tools');
         toggle.setAttribute('aria-expanded', 'false');
         toggle.innerHTML =
@@ -1093,52 +1103,142 @@
           toolButtons[t[0]] = b;
         });
 
-        // ---- full screen: only the map (with its controls) fills the screen ----
+        // ---- full screen: the whole plate (map + its own layers panel and sliders) ----
         var ICON_FS_ON = icon('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>');
         var ICON_FS_OFF = icon('<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>');
         var fsBtn = L.DomUtil.create('button', '', menu);
         fsBtn.type = 'button';
-        var pseudoFs = false, bodyOverflow = '';
+        var pseudoMode = null;                    // null | 'frame' | 'container'
+        var savedFrameStyle = null, savedBodyOverflow = '', savedParentOverflow = '';
 
-        function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
-        function isFs() { return pseudoFs || fsElement() === container; }
+        function frameEl() { try { return window.frameElement || null; } catch (e) { return null; } }
+        function parentDoc() { var fe = frameEl(); try { return fe ? fe.ownerDocument : null; } catch (e) { return null; } }
+        function fsOf(d) { return d ? (d.fullscreenElement || d.webkitFullscreenElement || null) : null; }
+        function isFs() {
+          var fe = frameEl();
+          return !!pseudoMode || fsOf(document) === document.documentElement || !!(fe && fsOf(parentDoc()) === fe);
+        }
         function fsRefresh() {
           fsBtn.innerHTML = (isFs() ? ICON_FS_OFF : ICON_FS_ON) + '<span>' + (isFs() ? 'Exit full screen' : 'Full screen') + '</span>';
-          fsBtn.title = isFs() ? 'Return to the normal page view (Esc)' : 'Show only the map, full screen';
+          fsBtn.title = isFs() ? 'Return to the normal page view (Esc)' : 'Full screen: the map together with its layers panel';
           setTimeout(function () { map.invalidateSize(); }, 150);
+          setTimeout(function () { map.invalidateSize(); }, 600);
         }
+
+        // Fallback when the browser refuses real fullscreen (e.g. iPhone Safari): fill the browser window.
         function pseudoOn() {
-          pseudoFs = true;
-          bodyOverflow = document.body.style.overflow;
-          document.body.style.overflow = 'hidden';
-          L.DomUtil.addClass(container, 'bms-pseudo-fs');
+          var fe = frameEl();
+          if (fe) {                               // the plate sits in the atlas iframe: stretch the whole iframe
+            pseudoMode = 'frame';
+            savedFrameStyle = fe.getAttribute('style');
+            fe.style.cssText = (savedFrameStyle || '') + ';position:fixed!important;top:0!important;left:0!important;' +
+              'width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;' +
+              'flex:none!important;z-index:2147483000!important;border:0!important;background:#fff!important;';
+            try { savedParentOverflow = fe.ownerDocument.body.style.overflow; fe.ownerDocument.body.style.overflow = 'hidden'; } catch (e) {}
+          } else {                                // plate opened on its own: stretch just the map
+            pseudoMode = 'container';
+            savedBodyOverflow = document.body.style.overflow;
+            document.body.style.overflow = 'hidden';
+            L.DomUtil.addClass(container, 'bms-pseudo-fs');
+          }
           fsRefresh();
         }
         function pseudoOff() {
-          pseudoFs = false;
-          document.body.style.overflow = bodyOverflow;
-          L.DomUtil.removeClass(container, 'bms-pseudo-fs');
+          var fe = frameEl();
+          if (pseudoMode === 'frame' && fe) {
+            if (savedFrameStyle === null) fe.removeAttribute('style'); else fe.setAttribute('style', savedFrameStyle);
+            try { fe.ownerDocument.body.style.overflow = savedParentOverflow; } catch (e) {}
+          } else {
+            document.body.style.overflow = savedBodyOverflow;
+            L.DomUtil.removeClass(container, 'bms-pseudo-fs');
+          }
+          pseudoMode = null;
           fsRefresh();
         }
-        function toggleFs() {
-          if (isFs()) {
-            if (pseudoFs) { pseudoOff(); return; }
-            var ex = document.exitFullscreen || document.webkitExitFullscreen;
-            if (ex) ex.call(document);
-            return;
-          }
-          var req = container.requestFullscreen || container.webkitRequestFullscreen;
-          if (!req) { pseudoOn(); return; }          // e.g. iPhone Safari: fill the window instead
+
+        function tryRequest(el) {
+          var req = el.requestFullscreen || el.webkitRequestFullscreen;
+          if (!req) return Promise.reject(new Error('no fullscreen api'));
           try {
-            var r = req.call(container);
-            if (r && r.catch) r.catch(function () { pseudoOn(); });
-          } catch (e) { pseudoOn(); }
+            var r = req.call(el);
+            return (r && r.then) ? r : Promise.resolve();
+          } catch (e) { return Promise.reject(e); }
         }
-        fsBtn.onclick = function () { closeMenu(); toggleFs(); };
+        function enterFs() {
+          // 1) the plate page itself (map + layers panel); 2) the iframe element from the atlas page; 3) fill the window
+          tryRequest(document.documentElement).catch(function () {
+            var fe = frameEl();
+            if (fe) return tryRequest(fe);
+            throw new Error('no frame');
+          }).catch(function () {
+            pseudoOn();
+          }).then(function () {
+            setTimeout(function () { if (!isFs()) pseudoOn(); }, 500);
+          });
+        }
+        function exitFs() {
+          if (pseudoMode) { pseudoOff(); return; }
+          var ex;
+          if (fsOf(document)) { ex = document.exitFullscreen || document.webkitExitFullscreen; if (ex) ex.call(document); return; }
+          var pd = parentDoc();
+          if (pd && fsOf(pd)) { ex = pd.exitFullscreen || pd.webkitExitFullscreen; if (ex) ex.call(pd); }
+        }
+        fsBtn.onclick = function () { closeMenu(); if (isFs()) exitFs(); else enterFs(); };
         document.addEventListener('fullscreenchange', fsRefresh);
         document.addEventListener('webkitfullscreenchange', fsRefresh);
-        document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && pseudoFs) pseudoOff(); });
+        document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && pseudoMode) pseudoOff(); });
+        try {
+          var pdoc = parentDoc();
+          if (pdoc) {
+            pdoc.addEventListener('fullscreenchange', fsRefresh);
+            pdoc.addEventListener('webkitfullscreenchange', fsRefresh);
+            pdoc.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && pseudoMode) pseudoOff(); });
+          }
+        } catch (e) {}
         fsRefresh();
+
+        // ---- zoom speed: one calm zoom step per mouse-wheel / trackpad gesture ----
+        var ZOOM_PRESETS = [
+          { name: 'Slow', pxPerLevel: 240, debounce: 60, cooldown: 450 },
+          { name: 'Medium', pxPerLevel: 120, debounce: 60, cooldown: 250 },
+          { name: 'Fast', pxPerLevel: 60, debounce: 40, cooldown: 0 }      // Leaflet's own default
+        ];
+        var zoomIdx = 0, wheelCooldown = 0, wheelWindowStart = 0;
+        try {
+          var savedZoom = parseInt(window.localStorage.getItem('bms-zoom-speed'), 10);
+          if (savedZoom >= 0 && savedZoom < ZOOM_PRESETS.length) zoomIdx = savedZoom;
+        } catch (e) {}
+        var zoomBtn = L.DomUtil.create('button', '', menu);
+        zoomBtn.type = 'button';
+        // Build the label once and only change its text: replacing the button's children during the click
+        // would make Leaflet treat the click as a map click and close the menu.
+        zoomBtn.innerHTML = icon('<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5M11 8v6M8 11h6"/>') + '<span></span>';
+        var zoomLabel = zoomBtn.lastChild;
+        function applyZoomPreset() {
+          var z = ZOOM_PRESETS[zoomIdx];
+          map.options.wheelPxPerZoomLevel = z.pxPerLevel;
+          map.options.wheelDebounceTime = z.debounce;
+          wheelCooldown = z.cooldown;
+          zoomLabel.textContent = 'Zoom speed: ' + z.name;
+          zoomBtn.title = 'How far the mouse wheel / trackpad zooms per gesture (click to change)';
+          try { window.localStorage.setItem('bms-zoom-speed', String(zoomIdx)); } catch (e) {}
+        }
+        // A single trackpad swipe or fast wheel spin fires a long run of wheel events. Let the first burst
+        // through (Leaflet turns it into one zoom step) and swallow the rest until the cooldown is over.
+        container.addEventListener('wheel', function (ev) {
+          if (!wheelCooldown || !(map.scrollWheelZoom && map.scrollWheelZoom.enabled())) return;
+          var now = Date.now();
+          if (now - wheelWindowStart > wheelCooldown) { wheelWindowStart = now; return; }
+          if (now - wheelWindowStart <= 80) return;
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+        }, { capture: true, passive: false });
+        zoomBtn.onclick = function () {
+          zoomIdx = (zoomIdx + 1) % ZOOM_PRESETS.length;
+          applyZoomPreset();
+          showNotice('Zoom speed: ' + ZOOM_PRESETS[zoomIdx].name, 1800);
+        };
+        applyZoomPreset();
 
         // ---- download the map as PNG / PDF (uses map-export.js) with a title + date strip ----
         function exportTitle() { return document.title || 'Vaigai Valley Map Plate'; }
@@ -1196,13 +1296,31 @@
           return out;
         }
 
-        function saveCanvasPng(canvas) {
+        function triggerDownload(href, name) {
           var a = document.createElement('a');
-          a.download = exportFileName() + '_map.png';
-          a.href = canvas.toDataURL('image/png');
+          a.download = name;
+          a.href = href;
+          a.style.display = 'none';
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
+        }
+
+        function saveCanvasPng(canvas) {
+          return new Promise(function (resolve, reject) {
+            var name = exportFileName() + '_map.png';
+            if (!canvas.toBlob) {
+              try { triggerDownload(canvas.toDataURL('image/png'), name); resolve(); } catch (e) { reject(e); }
+              return;
+            }
+            canvas.toBlob(function (blob) {
+              if (!blob) { reject(new Error('the image is too large for this browser to save')); return; }
+              var url = URL.createObjectURL(blob);
+              triggerDownload(url, name);
+              setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+              resolve();
+            }, 'image/png');
+          });
         }
 
         function saveCanvasPdf(canvas) {
@@ -1213,7 +1331,9 @@
             var pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight(), m = 8;
             var r = Math.min((pw - 2 * m) / canvas.width, (ph - 2 * m) / canvas.height);
             var w = canvas.width * r, h = canvas.height * r;
-            pdf.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', (pw - w) / 2, (ph - h) / 2, w, h);   // JPEG keeps imagery PDFs small
+            var jpg = canvas.toDataURL('image/jpeg', 0.92);
+            if (!jpg || jpg.length < 200) throw new Error('the image is too large for this browser to put in a PDF');
+            pdf.addImage(jpg, 'JPEG', (pw - w) / 2, (ph - h) / 2, w, h);   // JPEG keeps imagery PDFs small
             pdf.save(exportFileName() + '_map.pdf');
           });
         }
@@ -1249,12 +1369,81 @@
           });
         }
 
+        // Status message that stays visible during the capture (it sits on the page, outside the captured map)
+        var statusEl = null, statusTimer = null;
+        function exportStatus(msg, kindClass, hideAfterMs) {
+          clearTimeout(statusTimer);
+          if (!statusEl) {
+            statusEl = document.createElement('div');
+            statusEl.setAttribute('role', 'status');
+            document.body.appendChild(statusEl);
+          }
+          statusEl.className = 'bms-exp-status' + (kindClass ? ' ' + kindClass : '');
+          statusEl.innerHTML = '';
+          var span = document.createElement('span');
+          span.textContent = msg;
+          statusEl.appendChild(span);
+          statusEl.style.display = 'flex';
+          if (hideAfterMs) {
+            statusTimer = setTimeout(function () { statusEl.style.display = 'none'; }, hideAfterMs);
+          } else if (kindClass === 'bms-err') {
+            var close = document.createElement('button');
+            close.type = 'button';
+            close.textContent = 'Close';
+            close.onclick = function () { statusEl.style.display = 'none'; };
+            statusEl.appendChild(close);
+          }
+        }
+
+        // The atlas page (index.html) has its own header "Export map" menu: use it as a fallback
+        function atlasExport(kind) {
+          try {
+            var pd = parentDoc();
+            var btn = pd && pd.querySelector('#export-menu button[data-export="' + kind + '"]');
+            if (btn) { btn.click(); return true; }
+          } catch (e) {}
+          return false;
+        }
+
         var exporting = false;
         function runExport(kind) {
           if (exporting) return;
           exporting = true;
-          showNotice('Preparing the map image…', 20000);
+          var settled = false;
+          var fileLabel = exportFileName() + '_map.' + kind;
+
+          function finish() {
+            settled = true;
+            clearTimeout(timer);
+            exporting = false;
+            L.DomUtil.removeClass(container, 'bms-capturing');
+          }
+          function fail(err) {
+            if (settled) return;
+            finish();
+            console.error('[basemap-switcher] export failed:', err);
+            var why = (err && err.message) ? err.message : String(err);
+            if (err && err.code === 'noexport') {
+              exportStatus('Download needs map-export.js, which could not be found. Put it in the same folder as ' +
+                'basemap-switcher.js, or set MAP_EXPORT_URL at the top of that file.', 'bms-err');
+              return;
+            }
+            if (atlasExport(kind)) {
+              exportStatus('The map download hit a problem (' + why + '), so the atlas\u2019s own Export map was used instead. ' +
+                'That file has no title strip.', 'bms-ok', 12000);
+              return;
+            }
+            exportStatus('Could not download the map: ' + why + '. A basemap that blocks cross-origin capture can cause this; ' +
+              'try another basemap.', 'bms-err');
+          }
+
+          var timer = setTimeout(function () {
+            fail(new Error('the capture did not finish within ' + Math.round(EXPORT_TIMEOUT_MS / 1000) + ' seconds'));
+          }, EXPORT_TIMEOUT_MS);
+
+          exportStatus('Preparing the map image\u2026 this can take 10\u201320 seconds on large plates.', '');
           ensureExporter().then(function (api) {
+            if (settled) return null;
             L.DomUtil.addClass(container, 'bms-capturing');
             return api.capture();
           }).then(function (cv) {
@@ -1264,20 +1453,16 @@
             L.DomUtil.removeClass(container, 'bms-capturing');
             throw err;
           }).then(function (cv) {
+            if (settled || !cv) return;
+            exportStatus('Building the ' + kind.toUpperCase() + '\u2026', '');
             var out = addTitleStrip(cv);
-            if (kind === 'png') saveCanvasPng(out); else return saveCanvasPdf(out);
+            return (kind === 'png') ? saveCanvasPng(out) : saveCanvasPdf(out);
           }).then(function () {
-            showNotice('Download started.', 2500);
-          }).catch(function (err) {
-            console.error('[basemap-switcher] export failed:', err);
-            if (err && err.code === 'noexport') {
-              showNotice('Download needs map-export.js, which could not be found. Put it in the same folder as this script, ' +
-                'or set MAP_EXPORT_URL at the top of basemap-switcher.js.', 9000);
-              return;
-            }
-            showNotice('Could not download the map' + (err && err.message ? ' (' + err.message + ')' : '') +
-              '. A basemap that blocks cross-origin capture can cause this; try another basemap.', 8000);
-          }).then(function () { exporting = false; });
+            if (settled) return;
+            finish();
+            exportStatus('Download started: ' + fileLabel + '. It is saved in your browser\u2019s Downloads folder.' +
+              (isFs() ? ' (The browser hides its download bar in full screen; press Esc to see it.)' : ''), 'bms-ok', 9000);
+          }).catch(fail);
         }
 
         var dlPng = L.DomUtil.create('button', 'bms-first-dl', menu);
@@ -1297,7 +1482,7 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.11)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.13)');
   }
 
   function start() {
