@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.14: sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.15: side panel tray, Sentinel-2 zoom fixes, tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -28,6 +28,8 @@
   // --- Sentinel-2 cloudless (EOX) ---
   // Native tile limit only. Beyond this zoom the tiles are enlarged, never swapped for another basemap.
   var SENTINEL_MAX_ZOOM = 14;
+  // Sentinel-2 tiles are enlarged (not replaced) above SENTINEL_MAX_ZOOM, up to this zoom:
+  var SENTINEL_VIEW_MAX_ZOOM = 20;
   var SENTINEL_YEARS = [2016, 2018, 2020, 2022, 2024];
 
   // --- NASA GIBS daily true colour ---
@@ -52,6 +54,10 @@
   // Only used where deeper tiles exist and the requested zoom stays at or below SHARP_MAX_URL_ZOOM.
   var SHARP_EXPORT = true;
   var SHARP_MAX_URL_ZOOM = 16;
+  // Side panel tray: the plate's layers / sites panel slides in and out. Leave TRAY_SELECTOR empty to
+  // auto-detect it, or set it, e.g. '#sidebar'.
+  var TRAY_ENABLED = true;
+  var TRAY_SELECTOR = '';
 
   // --- PDF library for the Download PDF item (loaded only when used) ---
   var JSPDF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
@@ -224,6 +230,23 @@
       '.bms-res{margin-top:6px;padding-top:6px;border-top:1px dashed var(--bms-line);}' +
 
       '@media (max-height:480px){.bms-tools-menu button{padding:7px 12px 7px 10px;}}' +
+
+      // ---- side tray (the plate's own layers / sites panel) ----
+      '.bms-tray{position:fixed!important;top:0!important;bottom:0!important;height:auto!important;max-height:none!important;' +
+      'width:var(--bms-tray-w,320px)!important;min-width:0!important;max-width:88vw!important;margin:0!important;box-sizing:border-box!important;' +
+      'overflow-x:hidden!important;overflow-y:auto!important;z-index:1600!important;transition:transform .25s ease,box-shadow .25s ease;box-shadow:none;}' +
+      '.bms-tray-left{left:0!important;right:auto!important;transform:translateX(-104%);}' +
+      '.bms-tray-right{right:0!important;left:auto!important;transform:translateX(104%);}' +
+      '.bms-tray.bms-tray-open{transform:translateX(0);box-shadow:0 0 28px rgba(0,0,0,.4);}' +
+      '.bms-tray-handle{position:fixed;top:112px;z-index:1601;display:flex;flex-direction:column;align-items:center;gap:7px;width:30px;' +
+      'padding:10px 0;border:0;background:#111;color:#fff;cursor:pointer;font:600 10.5px system-ui,sans-serif;' +
+      'box-shadow:0 2px 10px rgba(0,0,0,.35);transition:left .25s ease,right .25s ease;}' +
+      '.bms-tray-handle:hover{background:#333;}' +
+      '.bms-tray-handle span{writing-mode:vertical-rl;letter-spacing:.08em;text-transform:uppercase;}' +
+      '.bms-handle-left{left:0;border-radius:0 10px 10px 0;}' +
+      '.bms-handle-left.bms-tray-open{left:min(var(--bms-tray-w,320px),88vw);}' +
+      '.bms-handle-right{right:0;border-radius:10px 0 0 10px;}' +
+      '.bms-handle-right.bms-tray-open{right:min(var(--bms-tray-w,320px),88vw);}' +
 
       // ---- export status message (attached to the page, not the map, so it is never captured) ----
       '.bms-exp-status{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:2147483000;display:flex;align-items:center;gap:12px;' +
@@ -451,14 +474,51 @@
       notice._timer = setTimeout(function () { notice.style.opacity = '0'; }, ms || 4000);
     }
 
-    function warnOnce(layer, label) {
+    // Makes a tile layer more dependable: a failed tile is tried again (twice) before it counts as failed;
+    // a failure is reported once, with the tile address in the console. With opts.autoNative the layer also
+    // learns its real maximum zoom (if tiles at the top level do not exist, it enlarges the level below).
+    function clampNative(layer, nz, opts, label) {
+      if (nz >= layer.options.maxNativeZoom) return;
+      layer.options.maxNativeZoom = nz;
+      if (opts.nativeKey) { try { window.localStorage.setItem(opts.nativeKey, String(nz)); } catch (e) {} }
+      if (layer._map) layer.redraw();
+      showNotice(label + ' has no tiles beyond zoom ' + nz + '; the image is enlarged instead.', 6000);
+    }
+
+    function warnOnce(layer, label, opts) {
+      opts = opts || {};
       var warned = false;
-      layer.on('tileerror', function () {
+      function warnNow(tileUrl) {
         if (warned) return;
         warned = true;
-        console.warn('[basemap-switcher] Tiles failed to load for: ' + label +
-          '. The layer name may be wrong, or the service may be blocked, offline or have no data here.');
-        showNotice('"' + label + '" did not load here (service offline, no coverage, or wrong layer name).', 5000);
+        console.warn('[basemap-switcher] Tiles failed to load for: ' + label + (tileUrl ? ' (example: ' + tileUrl + ')' : '') +
+          '. The service may be offline, blocked, or have no data here.');
+        showNotice('"' + label + '" did not load here (service offline, blocked, or no coverage). It was tried again.', 6000);
+      }
+      layer.on('tileerror', function (e) {
+        var t = e.tile;
+        var tries = t ? (t._bmsTries || 0) : 99;
+        if (t && tries < 2) {                                    // transient problem: try the same tile again
+          t._bmsTries = tries + 1;
+          var src = t.getAttribute('src');
+          setTimeout(function () { if (src && t.getAttribute('src') === src) t.src = src; }, tries === 0 ? 700 : 2200);
+          return;
+        }
+        var url = t ? t.getAttribute('src') : '';
+        var z = e.coords ? e.coords.z : null, nat = layer.options.maxNativeZoom;
+        if (opts.autoNative && z != null && nat != null && z >= nat && z > 8) {
+          if (layer._bmsProbing) return;
+          layer._bmsProbing = true;                              // does the level below exist? then this level is missing
+          var probe = new Image();
+          probe.onload = function () { layer._bmsProbing = false; clampNative(layer, z - 1, opts, label); };
+          probe.onerror = function () { layer._bmsProbing = false; warnNow(url); };
+          probe.src = L.Util.template(layer._url, {
+            x: e.coords.x >> 1, y: e.coords.y >> 1, z: z - 1,
+            s: (layer.options.subdomains || 'a')[0], r: ''
+          });
+          return;
+        }
+        warnNow(url);
       });
     }
 
@@ -495,15 +555,20 @@
       }
     });
 
-    addBase('OpenStreetMap', existingBase || L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    var osmLayer = existingBase || L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '© OpenStreetMap contributors', maxZoom: 19
-    }), 'Roads, villages, place names');
+    });
+    if (!existingBase) warnOnce(osmLayer, 'OpenStreetMap');
+    addBase('OpenStreetMap', osmLayer, 'Roads, villages, place names');
+    warnOnce(esriImagery, 'Esri World Imagery');
     addBase('Esri World Imagery', esriImagery, 'Spot mounds, fields, channels');
 
-    addBase('OpenTopoMap', tile(
+    var topoLayer = tile(
       'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
       { attribution: 'Map data: © OpenStreetMap contributors, SRTM | Style: © OpenTopoMap (CC-BY-SA)', maxZoom: 17 }
-    ), 'Contours and terrain form');
+    );
+    warnOnce(topoLayer, 'OpenTopoMap');
+    addBase('OpenTopoMap', topoLayer, 'Contours and terrain form');
 
     var gibsDate = new Date(Date.now() - GIBS_DAYS_BACK * 86400000).toISOString().slice(0, 10);
     var gibsTrue = tile(
@@ -518,16 +583,39 @@
     SENTINEL_YEARS.forEach(function (yr) {
       // EOX names the first (2016) edition without a year: s2cloudless_3857
       var s2Layer = (yr === 2016) ? 's2cloudless_3857' : ('s2cloudless-' + yr + '_3857');
+      // The 2016 edition stops one level earlier (zoom 13); newer ones reach 14. If a year turns out to have
+      // fewer levels than assumed, the layer notices, remembers it, and enlarges the level below instead of going blank.
+      var nativeKey = 'bms-s2-native-' + yr;
+      var nativeZoom = (yr === 2016) ? SENTINEL_MAX_ZOOM - 1 : SENTINEL_MAX_ZOOM;
+      try {
+        var savedNative = parseInt(window.localStorage.getItem(nativeKey), 10);
+        if (savedNative >= 8 && savedNative < nativeZoom) nativeZoom = savedNative;
+      } catch (e) {}
       var s2 = tile(
         'https://tiles.maps.eox.at/wmts/1.0.0/' + s2Layer + '/default/g/{z}/{y}/{x}.jpg',
         {
           attribution: 'Sentinel-2 cloudless ' + yr + ' — https://s2maps.eu by EOX IT Services GmbH',
-          maxZoom: 18, maxNativeZoom: SENTINEL_MAX_ZOOM
+          maxZoom: SENTINEL_VIEW_MAX_ZOOM, maxNativeZoom: nativeZoom
         }
       );
-      warnOnce(s2, 'Sentinel-2 cloudless ' + yr);
+      warnOnce(s2, 'Sentinel-2 cloudless ' + yr, { autoNative: true, nativeKey: nativeKey });
       sentinelLayers.push(s2);
       addBase('Sentinel-2 cloudless ' + yr, s2, 'Land cover in ' + yr, GRP_S2);
+    });
+
+    // One-time hint: Sentinel-2 is a 10 m dataset, so deep zooms can only enlarge it
+    var s2Hinted = false;
+    map.on('zoomend', function () {
+      if (s2Hinted) return;
+      for (var i = 0; i < sentinelLayers.length; i++) {
+        var l = sentinelLayers[i];
+        if (map.hasLayer(l) && map.getZoom() > l.options.maxNativeZoom + 1) {
+          s2Hinted = true;
+          showNotice('Sentinel-2 is a 10 m dataset, so beyond zoom ' + l.options.maxNativeZoom +
+            ' it is only enlarged. Esri World Imagery shows finer detail.', 7000);
+          return;
+        }
+      }
     });
 
     // ---------------- Layers control ----------------
@@ -1444,7 +1532,9 @@
           return new Promise(function (resolve) {
             var start = Date.now();
             (function check() {
-              var pending = container.querySelectorAll('img.leaflet-tile:not(.leaflet-tile-loaded), .leaflet-tile-loading').length;
+              // only tiles still downloading count; a tile that failed (no data there) is finished, so do not wait for it
+              var pending = 0, imgs = container.querySelectorAll('img.leaflet-tile');
+              for (var k = 0; k < imgs.length; k++) if (!imgs[k].complete) pending++;
               var age = Date.now() - start;
               if (!pending && age > 350) return resolve(true);
               if (age > timeoutMs) return resolve(false);
@@ -1585,7 +1675,124 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.14)');
+    // ===============================================================
+    // SIDE TRAY: the plate's own layers / sites panel slides away so the map can use the whole screen
+    // ===============================================================
+    function installTray() {
+      if (!TRAY_ENABLED) return;
+      var attempts = 0;
+      (function look() {
+        var panel = findSidePanel();
+        if (panel) { convertToTray(panel); return; }
+        if (++attempts < 30) { setTimeout(look, 500); return; }
+        console.info('[basemap-switcher] tray: no side panel found on this plate. Set TRAY_SELECTOR at the top of ' +
+          'basemap-switcher.js (for example "#sidebar") if you want the layers panel to slide away.');
+      })();
+    }
+
+    function findSidePanel() {
+      var selectors = TRAY_SELECTOR ? [TRAY_SELECTOR] : [
+        '#sidebar', '#layers-panel', '#layer-panel', '#layers', '.layers-panel', '.layer-panel', '.sidebar-layers',
+        '.panel-layers', '[data-panel="layers"]', '#controls', '.controls-panel', '.map-sidebar', '.side-panel',
+        'aside', '.sidebar'
+      ];
+      for (var i = 0; i < selectors.length; i++) {
+        var list;
+        try { list = document.querySelectorAll(selectors[i]); } catch (e) { continue; }
+        for (var j = 0; j < list.length; j++) {
+          var el = list[j];
+          if (el === container || el.contains(container) || container.contains(el)) continue;
+          var r = el.getBoundingClientRect();
+          if (r.width < 120 || r.height < 120) continue;                 // not a real side panel
+          return el;
+        }
+      }
+      return null;
+    }
+
+    function convertToTray(panel) {
+      if (panel.classList.contains('bms-tray')) return;
+      var r0 = panel.getBoundingClientRect();
+      var cr = container.getBoundingClientRect();
+      var side = (r0.left + r0.width / 2) > (cr.left + cr.width / 2) ? 'right' : 'left';
+      var w = Math.max(260, Math.min(420, Math.round(r0.width)));
+      var transparent = /rgba\(\s*0,\s*0,\s*0,\s*0\s*\)|transparent/.test(getComputedStyle(panel).backgroundColor);
+      var isOpen = false;
+
+      document.documentElement.style.setProperty('--bms-tray-w', w + 'px');
+      panel.classList.add('bms-tray', side === 'right' ? 'bms-tray-right' : 'bms-tray-left');
+      if (transparent) panel.style.setProperty('background', '#fff', 'important');
+      if ('inert' in panel) panel.inert = true;
+
+      // the panel no longer takes space: let the map use the full width
+      var parent = panel.parentElement;
+      try {
+        var pcs = parent && getComputedStyle(parent);
+        if (pcs && /grid/.test(pcs.display)) {
+          parent.style.setProperty('grid-template-columns', 'minmax(0,1fr)', 'important');
+          parent.style.setProperty('grid-template-areas', 'none', 'important');
+        }
+      } catch (e) {}
+      function fillMap() {
+        var r = container.getBoundingClientRect();
+        if (r.width < window.innerWidth - 24) {                         // the page still reserves room for the panel
+          ['margin-left', 'margin-right'].forEach(function (p) { container.style.setProperty(p, '0', 'important'); });
+          container.style.setProperty(side, '0', 'important');
+          container.style.setProperty('width', '100%', 'important');
+        }
+        map.invalidateSize();
+      }
+      setTimeout(fillMap, 60);
+      setTimeout(fillMap, 600);
+      window.dispatchEvent(new Event('resize'));
+
+      var handle = document.createElement('button');
+      handle.type = 'button';
+      handle.className = 'bms-tray-handle ' + (side === 'right' ? 'bms-handle-right' : 'bms-handle-left');
+      handle.innerHTML = icon('<path d="M12 3 2.5 8 12 13l9.5-5z"/><path d="m2.5 12.5 9.5 5 9.5-5"/>') + '<span>Layers</span>';
+      handle.title = 'Layers and site details (or swipe in from the ' + side + ' edge)';
+      handle.setAttribute('aria-expanded', 'false');
+      document.body.appendChild(handle);
+
+      function setOpen(open) {
+        isOpen = !!open;
+        panel.classList.toggle('bms-tray-open', isOpen);
+        handle.classList.toggle('bms-tray-open', isOpen);
+        handle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        if ('inert' in panel) panel.inert = !isOpen;
+        setTimeout(function () { map.invalidateSize(); }, 300);
+      }
+      handle.onclick = function () { setOpen(!isOpen); };
+      document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && isOpen) setOpen(false); });
+      map.on('click', function () { if (isOpen && window.innerWidth < 900) setOpen(false); });   // small screens: tap the map to close
+
+      // swipe in from the screen edge to open, swipe back to close
+      var sx = 0, sy = 0, mode = null;
+      document.addEventListener('touchstart', function (ev) {
+        mode = null;
+        if (ev.touches.length !== 1) return;
+        var t = ev.touches[0];
+        sx = t.clientX; sy = t.clientY;
+        var edge = side === 'left' ? sx <= 24 : sx >= window.innerWidth - 24;
+        if (!isOpen && edge) mode = 'open';
+        else if (isOpen && panel.contains(ev.target)) mode = 'close';
+      }, { passive: true });
+      document.addEventListener('touchend', function (ev) {
+        if (!mode) return;
+        var t = ev.changedTouches[0];
+        var dx = t.clientX - sx, dy = t.clientY - sy;
+        if (Math.abs(dy) > Math.abs(dx)) { mode = null; return; }        // mostly vertical: a scroll, not a swipe
+        var toward = side === 'left' ? dx : -dx;
+        if (mode === 'open' && toward > 50) setOpen(true);
+        else if (mode === 'close' && toward < -50) setOpen(false);
+        mode = null;
+      }, { passive: true });
+
+      console.info('[basemap-switcher] side panel is now a tray:', panel.id ? '#' + panel.id : panel.tagName.toLowerCase() + (panel.className ? '.' + String(panel.className).split(' ')[0] : ''));
+    }
+    installTray();
+
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.15)');
   }
 
   function start() {
