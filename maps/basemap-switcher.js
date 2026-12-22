@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.15: side panel tray, Sentinel-2 zoom fixes, tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.16: tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; Sentinel-2 zoom fixes, tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -22,6 +22,11 @@
   var WAYBACK_TILE_URL =
     'https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/{rel}/{z}/{y}/{x}';
   var WAYBACK_YEARS = [2014, 2016, 2018, 2020, 2022];
+  // Wayback tiles exist up to zoom 19; deeper than that the image is enlarged, up to WAYBACK_VIEW_MAX_ZOOM.
+  var WAYBACK_NATIVE_ZOOM = 19;
+  var WAYBACK_VIEW_MAX_ZOOM = 21;
+  // If the plate limits the map to a shallower zoom, raise it so the deep zoom of these layers can be used.
+  var RAISE_MAP_MAX_ZOOM = true;
   var WAYBACK_CACHE_KEY = 'vaigai_wayback_v1';
   var WAYBACK_CACHE_DAYS = 7;
 
@@ -54,7 +59,7 @@
   // Only used where deeper tiles exist and the requested zoom stays at or below SHARP_MAX_URL_ZOOM.
   var SHARP_EXPORT = true;
   var SHARP_MAX_URL_ZOOM = 16;
-  // Side panel tray: the plate's layers / sites panel slides in and out. Leave TRAY_SELECTOR empty to
+  // Side panel tray (FULL SCREEN ONLY): the plate's layers / sites panel slides in and out. Leave TRAY_SELECTOR empty to
   // auto-detect it, or set it, e.g. '#sidebar'.
   var TRAY_ENABLED = true;
   var TRAY_SELECTOR = '';
@@ -68,8 +73,9 @@
   // Options shared by all tile layers: lighter on network and memory.
   var TILE_PERF = {
     updateWhenZooming: false,
-    updateWhenIdle: true,
-    keepBuffer: 1
+    updateWhenIdle: false,      // load tiles while the map is being moved, not only after it stops
+    updateInterval: 100,
+    keepBuffer: 2
     // Do not force crossOrigin on every provider: many public tile servers do not
     // send CORS headers. The Terrarium DEM loader sets crossOrigin explicitly.
   };
@@ -474,15 +480,51 @@
       notice._timer = setTimeout(function () { notice.style.opacity = '0'; }, ms || 4000);
     }
 
-    // Makes a tile layer more dependable: a failed tile is tried again (twice) before it counts as failed;
-    // a failure is reported once, with the tile address in the console. With opts.autoNative the layer also
-    // learns its real maximum zoom (if tiles at the top level do not exist, it enlarges the level below).
+    // Makes a tile layer more dependable.
+    //  - A failed tile is tried again (twice) before it counts as failed; a failure is reported once, with
+    //    the tile address in the console.
+    //  - opts.tileFallback: a tile that does not exist at this zoom (common deep in rural areas, or for older
+    //    Wayback releases) is built from the best tile found at a coarser zoom and enlarged, so there are no
+    //    blank squares. If the real tile turns up later, it replaces the enlarged one.
+    //  - opts.autoNative: the layer learns its real maximum zoom (the level below is enlarged instead).
     function clampNative(layer, nz, opts, label) {
       if (nz >= layer.options.maxNativeZoom) return;
       layer.options.maxNativeZoom = nz;
       if (opts.nativeKey) { try { window.localStorage.setItem(opts.nativeKey, String(nz)); } catch (e) {} }
       if (layer._map) layer.redraw();
       showNotice(label + ' has no tiles beyond zoom ' + nz + '; the image is enlarged instead.', 6000);
+    }
+
+    function loadCorsImage(url, cb) {
+      var img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = function () { cb(img); };
+      img.onerror = function () { cb(null); };
+      img.src = url;
+    }
+
+    function coverWithParent(layer, coords, cb) {
+      var o = layer.options;
+      if (o.tms || !layer._url) { cb(null); return; }
+      var urlZ = coords.z + (o.zoomOffset || 0);
+      var sub = (o.subdomains || 'a')[0];
+      (function attempt(k) {
+        if (k > 5 || urlZ - k < 0) { cb(null); return; }
+        var px = coords.x >> k, py = coords.y >> k, url;
+        try { url = L.Util.template(layer._url, { x: px, y: py, z: urlZ - k, s: sub, r: '' }); } catch (e) { cb(null); return; }
+        loadCorsImage(url, function (img) {
+          if (!img) { attempt(k + 1); return; }                  // not there either: look one level further up
+          try {
+            var size = img.naturalWidth || 256, part = size / (1 << k);
+            var c = document.createElement('canvas');
+            c.width = c.height = size;
+            var ctx = c.getContext('2d');
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, (coords.x - (px << k)) * part, (coords.y - (py << k)) * part, part, part, 0, 0, size, size);
+            cb(c.toDataURL('image/jpeg', 0.92));
+          } catch (err) { cb(null); }
+        });
+      })(1);
     }
 
     function warnOnce(layer, label, opts) {
@@ -495,16 +537,8 @@
           '. The service may be offline, blocked, or have no data here.');
         showNotice('"' + label + '" did not load here (service offline, blocked, or no coverage). It was tried again.', 6000);
       }
-      layer.on('tileerror', function (e) {
-        var t = e.tile;
-        var tries = t ? (t._bmsTries || 0) : 99;
-        if (t && tries < 2) {                                    // transient problem: try the same tile again
-          t._bmsTries = tries + 1;
-          var src = t.getAttribute('src');
-          setTimeout(function () { if (src && t.getAttribute('src') === src) t.src = src; }, tries === 0 ? 700 : 2200);
-          return;
-        }
-        var url = t ? t.getAttribute('src') : '';
+      function failedForGood(e) {
+        var t = e.tile, url = t ? t.getAttribute('src') : '';
         var z = e.coords ? e.coords.z : null, nat = layer.options.maxNativeZoom;
         if (opts.autoNative && z != null && nat != null && z >= nat && z > 8) {
           if (layer._bmsProbing) return;
@@ -519,8 +553,48 @@
           return;
         }
         warnNow(url);
+      }
+      function retryOrFail(e) {
+        var t = e.tile, tries = t._bmsTries || 0;
+        if (tries < 2) {                                         // transient problem: try the same tile again
+          t._bmsTries = tries + 1;
+          var src = t.getAttribute('src');
+          setTimeout(function () { if (src && t.getAttribute('src') === src) t.src = src; }, tries === 0 ? 700 : 2200);
+          return;
+        }
+        failedForGood(e);
+      }
+      layer.on('tileerror', function (e) {
+        var t = e.tile;
+        if (!t) return;
+        if (t._bmsFb === 'busy' || t._bmsFb === 'done') return;
+        if (opts.tileFallback && e.coords && !t._bmsFb) {
+          t._bmsFb = 'busy';
+          var original = t.getAttribute('src');
+          coverWithParent(layer, e.coords, function (data) {
+            if (data && t.getAttribute('src') === original) {
+              t._bmsFb = 'done';
+              t.src = data;                                       // enlarged coarser tile instead of a blank square
+              setTimeout(function () {                            // once more later: maybe the real tile loads now
+                if (!t.parentNode || String(t.getAttribute('src')).indexOf('data:') !== 0) return;
+                var again = new Image();
+                again.onload = function () {
+                  if (t.parentNode && String(t.getAttribute('src')).indexOf('data:') === 0) { t._bmsFb = 'sharp'; t.src = original; }
+                };
+                again.src = original;
+              }, 2500);
+            } else {
+              t._bmsFb = 'failed';
+              retryOrFail(e);
+            }
+          });
+          return;
+        }
+        retryOrFail(e);
       });
     }
+
+    var trayHook = function () {};      // set below; called when full screen starts / ends
 
     var baseMaps = {}, overlays = {}, baseRegistry = {}, groupOf = {};
     var GRP_BASE = 'Basemaps';
@@ -543,7 +617,7 @@
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       {
         attribution: 'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
-        maxZoom: 18, maxNativeZoom: 18
+        maxZoom: 20, maxNativeZoom: 18
       }
     );
 
@@ -560,7 +634,7 @@
     });
     if (!existingBase) warnOnce(osmLayer, 'OpenStreetMap');
     addBase('OpenStreetMap', osmLayer, 'Roads, villages, place names');
-    warnOnce(esriImagery, 'Esri World Imagery');
+    warnOnce(esriImagery, 'Esri World Imagery', { tileFallback: true });
     addBase('Esri World Imagery', esriImagery, 'Spot mounds, fields, channels');
 
     var topoLayer = tile(
@@ -643,13 +717,18 @@
       { position: 'topright', collapsed: true, autoZIndex: false }, groupOf);
     layersControl.addTo(map);
 
+    ['https://wayback.maptiles.arcgis.com', 'https://server.arcgisonline.com', 'https://tiles.maps.eox.at'].forEach(preconnect);
+    if (RAISE_MAP_MAX_ZOOM && map.options.maxZoom !== undefined && map.options.maxZoom < WAYBACK_VIEW_MAX_ZOOM) {
+      try { map.setMaxZoom(WAYBACK_VIEW_MAX_ZOOM); } catch (e) {}
+    }
+
     // ---------------- Esri Wayback (on demand) ----------------
-    function waybackLayer(rel) {
+    function waybackLayer(rel, date) {
       var layer = tile(WAYBACK_TILE_URL.replace('{rel}', rel), {
         attribution: 'Tiles © Esri World Imagery Wayback',
-        maxZoom: 18, maxNativeZoom: 18
+        maxZoom: WAYBACK_VIEW_MAX_ZOOM, maxNativeZoom: WAYBACK_NATIVE_ZOOM
       });
-      warnOnce(layer, 'Wayback release ' + rel);
+      warnOnce(layer, 'Wayback ' + (date || rel), { tileFallback: true });
       return layer;
     }
 
@@ -661,7 +740,7 @@
         seen[it.rel] = true;
         var title = 'Wayback ' + it.date;
         var key = label(title, 'Spot past land-use change');
-        var lyr = waybackLayer(it.rel);
+        var lyr = waybackLayer(it.rel, it.date);
         baseRegistry[title] = lyr;
         groupOf[key] = GRP_WB;
         if (lyr.setZIndex) lyr.setZIndex(1);
@@ -1211,6 +1290,7 @@
           return !!pseudoMode || fsOf(document) === document.documentElement || !!(fe && fsOf(parentDoc()) === fe);
         }
         function fsRefresh() {
+          trayHook(isFs());
           fsBtn.innerHTML = (isFs() ? ICON_FS_OFF : ICON_FS_ON) + '<span>' + (isFs() ? 'Exit full screen' : 'Full screen') + '</span>';
           fsBtn.title = isFs() ? 'Return to the normal page view (Esc)' : 'Full screen: the map together with its layers panel';
           setTimeout(function () { map.invalidateSize(); }, 150);
@@ -1676,20 +1756,9 @@
     new Tools().addTo(map);
 
     // ===============================================================
-    // SIDE TRAY: the plate's own layers / sites panel slides away so the map can use the whole screen
+    // SIDE TRAY (full screen only): the plate's own layers / sites panel slides away so the map can use
+    // the whole screen. In the normal page view the panel stays exactly as the plate designed it.
     // ===============================================================
-    function installTray() {
-      if (!TRAY_ENABLED) return;
-      var attempts = 0;
-      (function look() {
-        var panel = findSidePanel();
-        if (panel) { convertToTray(panel); return; }
-        if (++attempts < 30) { setTimeout(look, 500); return; }
-        console.info('[basemap-switcher] tray: no side panel found on this plate. Set TRAY_SELECTOR at the top of ' +
-          'basemap-switcher.js (for example "#sidebar") if you want the layers panel to slide away.');
-      })();
-    }
-
     function findSidePanel() {
       var selectors = TRAY_SELECTOR ? [TRAY_SELECTOR] : [
         '#sidebar', '#layers-panel', '#layer-panel', '#layers', '.layers-panel', '.layer-panel', '.sidebar-layers',
@@ -1710,40 +1779,84 @@
       return null;
     }
 
-    function convertToTray(panel) {
-      if (panel.classList.contains('bms-tray')) return;
+    var trayState = null, trayPanelCache = null, trayWarned = false;
+    trayHook = function (fullScreen) {
+      if (!TRAY_ENABLED) return;
+      if (fullScreen) enableTray(); else disableTray();
+    };
+    function enableTray() {
+      if (trayState) return;
+      var panel = (trayPanelCache && document.body.contains(trayPanelCache)) ? trayPanelCache : findSidePanel();
+      if (!panel) {
+        if (!trayWarned) {
+          trayWarned = true;
+          console.info('[basemap-switcher] tray: no side panel found on this plate. Set TRAY_SELECTOR at the top of ' +
+            'basemap-switcher.js (for example "#sidebar") if you want the layers panel to slide away in full screen.');
+        }
+        return;
+      }
+      trayPanelCache = panel;
+      trayState = buildTray(panel);
+    }
+    function disableTray() {
+      if (!trayState) return;
+      var st = trayState;
+      trayState = null;
+      st.destroy();
+    }
+
+    function buildTray(panel) {
+      var undo = [], timers = [], isOpen = false;
+      function later(fn, ms) { timers.push(setTimeout(fn, ms)); }
+      function forceStyle(el, prop, val) {
+        var old = el.style.getPropertyValue(prop), pr = el.style.getPropertyPriority(prop);
+        el.style.setProperty(prop, val, 'important');
+        undo.push(function () { if (old) el.style.setProperty(prop, old, pr); else el.style.removeProperty(prop); });
+      }
+
       var r0 = panel.getBoundingClientRect();
       var cr = container.getBoundingClientRect();
       var side = (r0.left + r0.width / 2) > (cr.left + cr.width / 2) ? 'right' : 'left';
       var w = Math.max(260, Math.min(420, Math.round(r0.width)));
       var transparent = /rgba\(\s*0,\s*0,\s*0,\s*0\s*\)|transparent/.test(getComputedStyle(panel).backgroundColor);
-      var isOpen = false;
 
-      document.documentElement.style.setProperty('--bms-tray-w', w + 'px');
-      panel.classList.add('bms-tray', side === 'right' ? 'bms-tray-right' : 'bms-tray-left');
-      if (transparent) panel.style.setProperty('background', '#fff', 'important');
-      if ('inert' in panel) panel.inert = true;
+      var root = document.documentElement, prevW = root.style.getPropertyValue('--bms-tray-w');
+      root.style.setProperty('--bms-tray-w', w + 'px');
+      undo.push(function () { if (prevW) root.style.setProperty('--bms-tray-w', prevW); else root.style.removeProperty('--bms-tray-w'); });
+
+      var cls = ['bms-tray', side === 'right' ? 'bms-tray-right' : 'bms-tray-left'];
+      cls.forEach(function (c) { panel.classList.add(c); });
+      undo.push(function () { cls.concat('bms-tray-open').forEach(function (c) { panel.classList.remove(c); }); });
+      if (transparent) forceStyle(panel, 'background', '#fff');
+      if ('inert' in panel) {
+        var wasInert = panel.inert;
+        panel.inert = true;
+        undo.push(function () { panel.inert = wasInert; });
+      }
 
       // the panel no longer takes space: let the map use the full width
       var parent = panel.parentElement;
       try {
         var pcs = parent && getComputedStyle(parent);
         if (pcs && /grid/.test(pcs.display)) {
-          parent.style.setProperty('grid-template-columns', 'minmax(0,1fr)', 'important');
-          parent.style.setProperty('grid-template-areas', 'none', 'important');
+          forceStyle(parent, 'grid-template-columns', 'minmax(0,1fr)');
+          forceStyle(parent, 'grid-template-areas', 'none');
         }
       } catch (e) {}
+      var widened = false;
       function fillMap() {
         var r = container.getBoundingClientRect();
-        if (r.width < window.innerWidth - 24) {                         // the page still reserves room for the panel
-          ['margin-left', 'margin-right'].forEach(function (p) { container.style.setProperty(p, '0', 'important'); });
-          container.style.setProperty(side, '0', 'important');
-          container.style.setProperty('width', '100%', 'important');
+        if (!widened && r.width < window.innerWidth - 24) {              // the page still reserves room for the panel
+          widened = true;
+          forceStyle(container, 'margin-left', '0');
+          forceStyle(container, 'margin-right', '0');
+          forceStyle(container, side, '0');
+          forceStyle(container, 'width', '100%');
         }
         map.invalidateSize();
       }
-      setTimeout(fillMap, 60);
-      setTimeout(fillMap, 600);
+      later(fillMap, 60);
+      later(fillMap, 600);
       window.dispatchEvent(new Event('resize'));
 
       var handle = document.createElement('button');
@@ -1760,15 +1873,17 @@
         handle.classList.toggle('bms-tray-open', isOpen);
         handle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
         if ('inert' in panel) panel.inert = !isOpen;
-        setTimeout(function () { map.invalidateSize(); }, 300);
+        later(function () { map.invalidateSize(); }, 300);
       }
       handle.onclick = function () { setOpen(!isOpen); };
-      document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && isOpen) setOpen(false); });
-      map.on('click', function () { if (isOpen && window.innerWidth < 900) setOpen(false); });   // small screens: tap the map to close
+      function onKey(ev) { if (ev.key === 'Escape' && isOpen) setOpen(false); }
+      function onMapClick() { if (isOpen && window.innerWidth < 900) setOpen(false); }   // small screens: tap the map to close
+      document.addEventListener('keydown', onKey);
+      map.on('click', onMapClick);
 
       // swipe in from the screen edge to open, swipe back to close
       var sx = 0, sy = 0, mode = null;
-      document.addEventListener('touchstart', function (ev) {
+      function onTouchStart(ev) {
         mode = null;
         if (ev.touches.length !== 1) return;
         var t = ev.touches[0];
@@ -1776,8 +1891,8 @@
         var edge = side === 'left' ? sx <= 24 : sx >= window.innerWidth - 24;
         if (!isOpen && edge) mode = 'open';
         else if (isOpen && panel.contains(ev.target)) mode = 'close';
-      }, { passive: true });
-      document.addEventListener('touchend', function (ev) {
+      }
+      function onTouchEnd(ev) {
         if (!mode) return;
         var t = ev.changedTouches[0];
         var dx = t.clientX - sx, dy = t.clientY - sy;
@@ -1786,13 +1901,29 @@
         if (mode === 'open' && toward > 50) setOpen(true);
         else if (mode === 'close' && toward < -50) setOpen(false);
         mode = null;
-      }, { passive: true });
+      }
+      document.addEventListener('touchstart', onTouchStart, { passive: true });
+      document.addEventListener('touchend', onTouchEnd, { passive: true });
 
-      console.info('[basemap-switcher] side panel is now a tray:', panel.id ? '#' + panel.id : panel.tagName.toLowerCase() + (panel.className ? '.' + String(panel.className).split(' ')[0] : ''));
+      console.info('[basemap-switcher] full screen: side panel is now a tray:',
+        panel.id ? '#' + panel.id : panel.tagName.toLowerCase() + (panel.className ? '.' + String(panel.className).split(' ')[0] : ''));
+
+      return {
+        destroy: function () {
+          timers.forEach(clearTimeout);
+          document.removeEventListener('keydown', onKey);
+          document.removeEventListener('touchstart', onTouchStart);
+          document.removeEventListener('touchend', onTouchEnd);
+          map.off('click', onMapClick);
+          if (handle.parentNode) handle.parentNode.removeChild(handle);
+          for (var i = undo.length - 1; i >= 0; i--) { try { undo[i](); } catch (e) {} }
+          setTimeout(function () { map.invalidateSize(); }, 50);
+          window.dispatchEvent(new Event('resize'));
+        }
+      };
     }
-    installTray();
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.15)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.16)');
   }
 
   function start() {
