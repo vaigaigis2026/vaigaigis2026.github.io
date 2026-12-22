@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.13: reliable download with visible progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.14: sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -48,6 +48,10 @@
   var SELF_SRC = (document.currentScript && document.currentScript.src) || '';
   // Give up on a stuck map capture after this long (large plates can take a while)
   var EXPORT_TIMEOUT_MS = 120000;
+  // Download PNG / PDF: fetch tiles at double detail during the capture for a sharper image.
+  // Only used where deeper tiles exist and the requested zoom stays at or below SHARP_MAX_URL_ZOOM.
+  var SHARP_EXPORT = true;
+  var SHARP_MAX_URL_ZOOM = 16;
 
   // --- PDF library for the Download PDF item (loaded only when used) ---
   var JSPDF_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
@@ -1197,13 +1201,17 @@
         } catch (e) {}
         fsRefresh();
 
-        // ---- zoom speed: one calm zoom step per mouse-wheel / trackpad gesture ----
+        // ---- zoom speed: fixed, predictable steps for the mouse wheel / trackpad ----
+        // Slow / Medium: one wheel click = exactly one zoom level, and at most one step per "interval".
+        // A fast spin or a long trackpad swipe can no longer pile up into several levels.
+        // Fast: Leaflet's own wheel zoom, untouched.
         var ZOOM_PRESETS = [
-          { name: 'Slow', pxPerLevel: 240, debounce: 60, cooldown: 450 },
-          { name: 'Medium', pxPerLevel: 120, debounce: 60, cooldown: 250 },
-          { name: 'Fast', pxPerLevel: 60, debounce: 40, cooldown: 0 }      // Leaflet's own default
+          { name: 'Slow', threshold: 90, interval: 450 },
+          { name: 'Medium', threshold: 60, interval: 250 },
+          { name: 'Fast', native: true }
         ];
-        var zoomIdx = 0, wheelCooldown = 0, wheelWindowStart = 0;
+        var zoomIdx = 0;
+        var wheelAcc = 0, wheelSign = 0, wheelLastEvent = 0, wheelLastStep = 0;
         try {
           var savedZoom = parseInt(window.localStorage.getItem('bms-zoom-speed'), 10);
           if (savedZoom >= 0 && savedZoom < ZOOM_PRESETS.length) zoomIdx = savedZoom;
@@ -1216,22 +1224,34 @@
         var zoomLabel = zoomBtn.lastChild;
         function applyZoomPreset() {
           var z = ZOOM_PRESETS[zoomIdx];
-          map.options.wheelPxPerZoomLevel = z.pxPerLevel;
-          map.options.wheelDebounceTime = z.debounce;
-          wheelCooldown = z.cooldown;
           zoomLabel.textContent = 'Zoom speed: ' + z.name;
-          zoomBtn.title = 'How far the mouse wheel / trackpad zooms per gesture (click to change)';
+          zoomBtn.title = 'How the mouse wheel / trackpad zooms (click to change): Slow = one level at a time';
           try { window.localStorage.setItem('bms-zoom-speed', String(zoomIdx)); } catch (e) {}
         }
-        // A single trackpad swipe or fast wheel spin fires a long run of wheel events. Let the first burst
-        // through (Leaflet turns it into one zoom step) and swallow the rest until the cooldown is over.
         container.addEventListener('wheel', function (ev) {
-          if (!wheelCooldown || !(map.scrollWheelZoom && map.scrollWheelZoom.enabled())) return;
-          var now = Date.now();
-          if (now - wheelWindowStart > wheelCooldown) { wheelWindowStart = now; return; }
-          if (now - wheelWindowStart <= 80) return;
+          var z = ZOOM_PRESETS[zoomIdx];
+          if (z.native) return;                                                     // Fast: leave it to Leaflet
+          if (!(map.scrollWheelZoom && map.scrollWheelZoom.enabled())) return;      // the plate turned wheel zoom off
+          if (ev.target && ev.target.closest &&
+              ev.target.closest('.leaflet-control, .bms-panel, .bms-tools-menu, .bms-exp-status')) return;   // scrolling a panel, not zooming
           ev.preventDefault();
-          ev.stopImmediatePropagation();
+          ev.stopImmediatePropagation();                                            // Leaflet never sees it
+          var d = ev.deltaMode === 0 ? ev.deltaY : ev.deltaY * 40;                  // lines/pages -> pixels
+          if (!d) return;
+          d = Math.max(-150, Math.min(150, d));                                     // one huge event cannot count as many
+          var now = Date.now();
+          var sign = d < 0 ? 1 : -1;                                                // wheel up = zoom in
+          if (sign !== wheelSign || now - wheelLastEvent > 250) wheelAcc = 0;       // new gesture or direction change
+          wheelSign = sign;
+          wheelLastEvent = now;
+          wheelAcc += Math.abs(d);
+          if (wheelAcc < z.threshold) return;                                       // trackpad: wait for a full step's worth
+          if (now - wheelLastStep < z.interval) { wheelAcc = 0; return; }           // too soon after the last step
+          wheelAcc = 0;
+          wheelLastStep = now;
+          var next = map.getZoom() + sign * (map.options.zoomDelta || 1);
+          if (map.options.scrollWheelZoom === 'center') map.setZoom(next);
+          else map.setZoomAround(map.mouseEventToContainerPoint(ev), next);
         }, { capture: true, passive: false });
         zoomBtn.onclick = function () {
           zoomIdx = (zoomIdx + 1) % ZOOM_PRESETS.length;
@@ -1331,9 +1351,9 @@
             var pw = pdf.internal.pageSize.getWidth(), ph = pdf.internal.pageSize.getHeight(), m = 8;
             var r = Math.min((pw - 2 * m) / canvas.width, (ph - 2 * m) / canvas.height);
             var w = canvas.width * r, h = canvas.height * r;
-            var jpg = canvas.toDataURL('image/jpeg', 0.92);
-            if (!jpg || jpg.length < 200) throw new Error('the image is too large for this browser to put in a PDF');
-            pdf.addImage(jpg, 'JPEG', (pw - w) / 2, (ph - h) / 2, w, h);   // JPEG keeps imagery PDFs small
+            var png = canvas.toDataURL('image/png');                       // lossless: no JPEG softening
+            if (!png || png.length < 200) throw new Error('the image is too large for this browser to put in a PDF');
+            pdf.addImage(png, 'PNG', (pw - w) / 2, (ph - h) / 2, w, h, undefined, 'FAST');
             pdf.save(exportFileName() + '_map.pdf');
           });
         }
@@ -1366,6 +1386,70 @@
             var e = new Error('map-export.js was not found');
             e.code = 'noexport';
             throw e;
+          });
+        }
+
+        // ---- sharper exports: fetch the map tiles at double detail while the image is captured ----
+        // (the same idea as Leaflet's "retina" tiles: half-size tiles, one zoom level deeper). Original
+        // settings are restored right after the capture.
+        function refreshTileLayer(layer) {
+          if (layer._removeAllTiles) layer._removeAllTiles();
+          if (layer._resetView) layer._resetView(); else if (layer.redraw) layer.redraw();
+        }
+        function boostTileDetail() {
+          var changed = [];
+          if (!SHARP_EXPORT) return changed;
+          map.eachLayer(function (layer) {
+            try {
+              if (!(layer instanceof L.TileLayer)) return;
+              var o = layer.options;
+              var isWms = !!(L.TileLayer.WMS && layer instanceof L.TileLayer.WMS);
+              var stock = layer.getTileUrl === L.TileLayer.prototype.getTileUrl ||
+                (isWms && layer.getTileUrl === L.TileLayer.WMS.prototype.getTileUrl);
+              if (!stock || o.zoomReverse) return;                       // custom tile logic: leave alone
+              if (o.detectRetina && L.Browser.retina) return;            // already double detail
+              var ts = o.tileSize;
+              var half = (typeof ts === 'number') ? Math.floor(ts / 2) : (ts && ts.divideBy ? ts.divideBy(2).floor() : null);
+              if (!half) return;
+              var offset = o.zoomOffset || 0;
+              if (!isWms) {
+                var urlZoom = (layer._tileZoom != null ? layer._tileZoom : Math.round(map.getZoom())) + offset;
+                var providerMax = (o.maxNativeZoom != null ? o.maxNativeZoom : o.maxZoom);
+                var limit = Math.min(SHARP_MAX_URL_ZOOM, providerMax == null ? SHARP_MAX_URL_ZOOM : providerMax + offset);
+                if (urlZoom + 1 > limit) return;                         // no deeper tiles available / needed
+              }
+              var saved = { layer: layer, tileSize: o.tileSize, zoomOffset: o.zoomOffset, maxNativeZoom: o.maxNativeZoom, wms: isWms };
+              o.tileSize = half;
+              if (!isWms) {
+                o.zoomOffset = offset + 1;
+                if (o.maxNativeZoom != null) o.maxNativeZoom = o.maxNativeZoom - 1;
+              }
+              refreshTileLayer(layer);
+              changed.push(saved);
+            } catch (e) { console.warn('[basemap-switcher] could not raise tile detail for a layer:', e); }
+          });
+          return changed;
+        }
+        function restoreTileDetail(changed) {
+          (changed || []).forEach(function (c) {
+            try {
+              var o = c.layer.options;
+              o.tileSize = c.tileSize;
+              if (!c.wms) { o.zoomOffset = c.zoomOffset; o.maxNativeZoom = c.maxNativeZoom; }
+              if (c.layer._map) refreshTileLayer(c.layer);
+            } catch (e) {}
+          });
+        }
+        function waitTilesLoaded(timeoutMs) {
+          return new Promise(function (resolve) {
+            var start = Date.now();
+            (function check() {
+              var pending = container.querySelectorAll('img.leaflet-tile:not(.leaflet-tile-loaded), .leaflet-tile-loading').length;
+              var age = Date.now() - start;
+              if (!pending && age > 350) return resolve(true);
+              if (age > timeoutMs) return resolve(false);
+              setTimeout(check, 150);
+            })();
           });
         }
 
@@ -1410,13 +1494,16 @@
           if (exporting) return;
           exporting = true;
           var settled = false;
+          var boosted = [];
           var fileLabel = exportFileName() + '_map.' + kind;
 
+          function putTilesBack() { restoreTileDetail(boosted); boosted = []; }
           function finish() {
             settled = true;
             clearTimeout(timer);
             exporting = false;
             L.DomUtil.removeClass(container, 'bms-capturing');
+            putTilesBack();
           }
           function fail(err) {
             if (settled) return;
@@ -1444,13 +1531,29 @@
           exportStatus('Preparing the map image\u2026 this can take 10\u201320 seconds on large plates.', '');
           ensureExporter().then(function (api) {
             if (settled) return null;
-            L.DomUtil.addClass(container, 'bms-capturing');
-            return api.capture();
+            boosted = boostTileDetail();
+            var ready = Promise.resolve(true);
+            if (boosted.length) {
+              exportStatus('Loading the map at higher detail\u2026', '');
+              ready = waitTilesLoaded(25000).then(function (ok) {
+                if (ok) return true;
+                putTilesBack();                                     // could not load in time: use the normal detail
+                return waitTilesLoaded(10000);
+              });
+            }
+            return ready.then(function () {
+              if (settled) return null;
+              exportStatus('Capturing the map\u2026', '');
+              L.DomUtil.addClass(container, 'bms-capturing');
+              return api.capture();
+            });
           }).then(function (cv) {
             L.DomUtil.removeClass(container, 'bms-capturing');
+            putTilesBack();
             return cv;
           }, function (err) {
             L.DomUtil.removeClass(container, 'bms-capturing');
+            putTilesBack();
             throw err;
           }).then(function (cv) {
             if (settled || !cv) return;
@@ -1482,7 +1585,7 @@
     });
     new Tools().addTo(map);
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.13)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.14)');
   }
 
   function start() {
