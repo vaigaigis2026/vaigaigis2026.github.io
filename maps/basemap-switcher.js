@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.23: Fast zoom by default, quicker tile updates, more tiles kept in memory; v3.22: fewer Esri reloads and depth checks, gap cover restored for Esri; v3.21: zoom stops at each basemap's own limit; v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -22,9 +22,9 @@
   var WAYBACK_TILE_URL =
     'https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/{rel}/{z}/{y}/{x}';
   var WAYBACK_YEARS = [2014, 2016, 2018, 2020, 2022];
-  // Wayback tiles exist up to zoom 19; deeper than that the image is enlarged, up to WAYBACK_VIEW_MAX_ZOOM.
+  // Wayback tiles go up to zoom 19, and the zoom stops there.
   var WAYBACK_NATIVE_ZOOM = 19;
-  var WAYBACK_VIEW_MAX_ZOOM = 21;
+  var WAYBACK_VIEW_MAX_ZOOM = 19;
   // If the plate limits the map to a shallower zoom, raise it so the deep zoom of these layers can be used.
   var RAISE_MAP_MAX_ZOOM = true;
 
@@ -74,8 +74,8 @@
   var TILE_PERF = {
     updateWhenZooming: false,
     updateWhenIdle: false,      // load tiles while the map is being moved, not only after it stops
-    updateInterval: 100,
-    keepBuffer: 2
+    updateInterval: 50,
+    keepBuffer: 4
     // Do not force crossOrigin on every provider: many public tile servers do not
     // send CORS headers. The Terrarium DEM loader sets crossOrigin explicitly.
   };
@@ -699,7 +699,8 @@
     });
     if (!existingBase) warnOnce(osmLayer, 'OpenStreetMap');
     addBase('OpenStreetMap', osmLayer, 'Roads, villages, place names');
-    warnOnce(esriImagery, 'Esri World Imagery');
+    warnOnce(esriImagery, 'Esri World Imagery', { tileFallback: true, detectNoData: true });
+    attachUnderlay(esriImagery);
     addBase('Esri World Imagery', esriImagery, 'Spot mounds, fields, channels');
 
     var topoLayer = tile(
@@ -713,7 +714,7 @@
     var gibsTrue = tile(
       'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/' + GIBS_LAYER + '/default/' +
         gibsDate + '/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg',
-      { attribution: 'Imagery: NASA GIBS / EOSDIS (NOAA-20 VIIRS, ' + gibsDate + ')', maxZoom: 18, maxNativeZoom: 9 }
+      { attribution: 'Imagery: NASA GIBS / EOSDIS (NOAA-20 VIIRS, ' + gibsDate + ')', maxZoom: 9, maxNativeZoom: 9 }
     );
     warnOnce(gibsTrue, 'NASA VIIRS true colour');
     addBase('NASA VIIRS true colour', gibsTrue, 'Regional landscape context');
@@ -848,6 +849,11 @@
 
     function updateEsriDepth() {
       if (!map.hasLayer(esriImagery)) return;
+      if (map.getZoom() < ESRI_SAFE_ZOOM - 1) {                 // far out: no need to ask Esri yet
+        esriCheck++;
+        if (map.options.maxZoom !== ESRI_SAFE_ZOOM) map.setMaxZoom(ESRI_SAFE_ZOOM);
+        return;
+      }
       var ticket = ++esriCheck, center = map.getCenter(), levels = [];
       for (var z = ESRI_SAFE_ZOOM + 1; z <= ESRI_TOP_ZOOM; z++) levels.push(z);
       Promise.all(levels.map(function (z) { return esriHasTile(z, center); })).then(function (found) {
@@ -855,9 +861,11 @@
         var depth = ESRI_SAFE_ZOOM;
         for (var i = 0; i < found.length && found[i] === true; i++) depth = levels[i];
         if (found[0] === null) console.warn('[basemap-switcher] Esri tilemap not readable; zoom held at ' + depth);
-        if (esriImagery.options.maxNativeZoom !== depth) {
+        var old = esriImagery.options.maxNativeZoom;
+        if (old !== depth) {
           esriImagery.options.maxNativeZoom = depth;
-          esriImagery.redraw();
+          // reload only if the tiles on screen are actually affected
+          if (map.getZoom() > Math.min(old, depth)) esriImagery.redraw();
         }
         if (map.options.maxZoom !== depth) map.setMaxZoom(depth);
       });
@@ -872,6 +880,20 @@
     });
     if (map.hasLayer(esriImagery)) { map.on('moveend', updateEsriDepth); updateEsriDepth(); }
 
+    // ---------------- Other basemaps: stop at each one's own limit ----------------
+    function capZoom(layer, cap) {
+      function apply() { if (map.hasLayer(layer)) map.setMaxZoom(cap); }
+      layer.on('add', function () { setTimeout(apply, 0); });
+      layer.on('remove', function () {
+        map.options.maxZoom = usualMaxZoom;
+        map.fire('zoomlevelschange');
+      });
+      apply();
+    }
+    capZoom(osmLayer, 19);
+    capZoom(topoLayer, 17);
+    capZoom(gibsTrue, 9);
+
     // ---------------- Esri Wayback (on demand) ----------------
     function waybackLayer(rel, date) {
       var layer = tile(WAYBACK_TILE_URL.replace('{rel}', rel), {
@@ -880,6 +902,7 @@
       });
       warnOnce(layer, 'Wayback ' + (date || rel), { tileFallback: true, detectNoData: true });
       attachUnderlay(layer);
+      capZoom(layer, WAYBACK_NATIVE_ZOOM);
       return layer;
     }
 
@@ -1619,10 +1642,10 @@
           { name: 'Medium', threshold: 60, interval: 250 },
           { name: 'Fast', native: true }
         ];
-        var zoomIdx = 0;
+        var zoomIdx = 2;      // Fast
         var wheelAcc = 0, wheelSign = 0, wheelLastEvent = 0, wheelLastStep = 0;
         try {
-          var savedZoom = parseInt(window.localStorage.getItem('bms-zoom-speed'), 10);
+          var savedZoom = parseInt(window.localStorage.getItem('bms-zoom-speed-v2'), 10);
           if (savedZoom >= 0 && savedZoom < ZOOM_PRESETS.length) zoomIdx = savedZoom;
         } catch (e) {}
         var zoomBtn = L.DomUtil.create('button', '', menu);
@@ -1635,7 +1658,7 @@
           var z = ZOOM_PRESETS[zoomIdx];
           zoomLabel.textContent = 'Zoom speed: ' + z.name;
           zoomBtn.title = 'How the mouse wheel / trackpad zooms (click to change): Slow = one level at a time';
-          try { window.localStorage.setItem('bms-zoom-speed', String(zoomIdx)); } catch (e) {}
+          try { window.localStorage.setItem('bms-zoom-speed-v2', String(zoomIdx)); } catch (e) {}
         }
         container.addEventListener('wheel', function (ev) {
           var z = ZOOM_PRESETS[zoomIdx];
@@ -2166,7 +2189,7 @@
       };
     }
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.20)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.23)');
   }
 
   function start() {
