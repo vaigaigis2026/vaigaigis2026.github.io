@@ -1,10 +1,10 @@
 /**
- * basemap-switcher.js  (v3.17: quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; Sentinel-2 zoom fixes, tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.18: Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
  * Leaflet map already exists in the plate. No API keys needed.
- * Only basemaps and year-wise imagery (Sentinel-2, Esri Wayback) are offered;
+ * Only basemaps and year-wise imagery (Esri Wayback) are offered;
  * thematic map layers have been removed.
  */
 (function () {
@@ -29,13 +29,6 @@
   var RAISE_MAP_MAX_ZOOM = true;
   var WAYBACK_CACHE_KEY = 'vaigai_wayback_v1';
   var WAYBACK_CACHE_DAYS = 7;
-
-  // --- Sentinel-2 cloudless (EOX) ---
-  // Native tile limit only. Beyond this zoom the tiles are enlarged, never swapped for another basemap.
-  var SENTINEL_MAX_ZOOM = 14;
-  // Sentinel-2 tiles are enlarged (not replaced) above SENTINEL_MAX_ZOOM, up to this zoom:
-  var SENTINEL_VIEW_MAX_ZOOM = 20;
-  var SENTINEL_YEARS = [2016, 2018, 2020, 2022, 2024];
 
   // --- NASA GIBS daily true colour ---
   // Terra/MODIS stopped collecting new data on 1 Dec 2026 (black tiles after that),
@@ -486,15 +479,6 @@
     //  - opts.tileFallback: a tile that does not exist at this zoom (common deep in rural areas, or for older
     //    Wayback releases) is built from the best tile found at a coarser zoom and enlarged, so there are no
     //    blank squares. If the real tile turns up later, it replaces the enlarged one.
-    //  - opts.autoNative: the layer learns its real maximum zoom (the level below is enlarged instead).
-    function clampNative(layer, nz, opts, label) {
-      if (nz >= layer.options.maxNativeZoom) return;
-      layer.options.maxNativeZoom = nz;
-      if (opts.nativeKey) { try { window.localStorage.setItem(opts.nativeKey, String(nz)); } catch (e) {} }
-      if (layer._map) layer.redraw();
-      showNotice(label + ' has no tiles beyond zoom ' + nz + '; the image is enlarged instead.', 6000);
-    }
-
     function loadCorsImage(url, cb) {
       var img = new Image();
       img.crossOrigin = 'anonymous';
@@ -593,21 +577,7 @@
         showNotice('"' + label + '" did not load here (service offline, blocked, or no coverage). It was tried again.', 6000);
       }
       function failedForGood(e) {
-        var t = e.tile, url = t ? t.getAttribute('src') : '';
-        var z = e.coords ? e.coords.z : null, nat = layer.options.maxNativeZoom;
-        if (opts.autoNative && z != null && nat != null && z >= nat && z > 8) {
-          if (layer._bmsProbing) return;
-          layer._bmsProbing = true;                              // does the level below exist? then this level is missing
-          var probe = new Image();
-          probe.onload = function () { layer._bmsProbing = false; clampNative(layer, z - 1, opts, label); };
-          probe.onerror = function () { layer._bmsProbing = false; warnNow(url); };
-          probe.src = L.Util.template(layer._url, {
-            x: e.coords.x >> 1, y: e.coords.y >> 1, z: z - 1,
-            s: (layer.options.subdomains || 'a')[0], r: ''
-          });
-          return;
-        }
-        warnNow(url);
+        warnNow(e.tile ? e.tile.getAttribute('src') : '');
       }
       function retryOrFail(e) {
         var t = e.tile, tries = t._bmsTries || 0;
@@ -672,7 +642,6 @@
 
     var baseMaps = {}, overlays = {}, baseRegistry = {}, groupOf = {};
     var GRP_BASE = 'Basemaps';
-    var GRP_S2 = 'Year-wise comparison: Sentinel-2, oldest to newest';
     var GRP_WB = 'Year-wise comparison: Esri Wayback (release dates), oldest to newest';
 
     function label(title, purpose) {
@@ -728,45 +697,6 @@
     warnOnce(gibsTrue, 'NASA VIIRS true colour');
     addBase('NASA VIIRS true colour', gibsTrue, 'Regional landscape context');
 
-    var sentinelLayers = [];
-    SENTINEL_YEARS.forEach(function (yr) {
-      // EOX names the first (2016) edition without a year: s2cloudless_3857
-      var s2Layer = (yr === 2016) ? 's2cloudless_3857' : ('s2cloudless-' + yr + '_3857');
-      // The 2016 edition stops one level earlier (zoom 13); newer ones reach 14. If a year turns out to have
-      // fewer levels than assumed, the layer notices, remembers it, and enlarges the level below instead of going blank.
-      var nativeKey = 'bms-s2-native-' + yr;
-      var nativeZoom = (yr === 2016) ? SENTINEL_MAX_ZOOM - 1 : SENTINEL_MAX_ZOOM;
-      try {
-        var savedNative = parseInt(window.localStorage.getItem(nativeKey), 10);
-        if (savedNative >= 8 && savedNative < nativeZoom) nativeZoom = savedNative;
-      } catch (e) {}
-      var s2 = tile(
-        'https://tiles.maps.eox.at/wmts/1.0.0/' + s2Layer + '/default/g/{z}/{y}/{x}.jpg',
-        {
-          attribution: 'Sentinel-2 cloudless ' + yr + ' — https://s2maps.eu by EOX IT Services GmbH',
-          maxZoom: SENTINEL_VIEW_MAX_ZOOM, maxNativeZoom: nativeZoom
-        }
-      );
-      warnOnce(s2, 'Sentinel-2 cloudless ' + yr, { autoNative: true, nativeKey: nativeKey });
-      sentinelLayers.push(s2);
-      addBase('Sentinel-2 cloudless ' + yr, s2, 'Land cover in ' + yr, GRP_S2);
-    });
-
-    // One-time hint: Sentinel-2 is a 10 m dataset, so deep zooms can only enlarge it
-    var s2Hinted = false;
-    map.on('zoomend', function () {
-      if (s2Hinted) return;
-      for (var i = 0; i < sentinelLayers.length; i++) {
-        var l = sentinelLayers[i];
-        if (map.hasLayer(l) && map.getZoom() > l.options.maxNativeZoom + 1) {
-          s2Hinted = true;
-          showNotice('Sentinel-2 is a 10 m dataset, so beyond zoom ' + l.options.maxNativeZoom +
-            ' it is only enlarged. Esri World Imagery shows finer detail.', 7000);
-          return;
-        }
-      }
-    });
-
     // ---------------- Layers control ----------------
     var GroupedLayers = L.Control.Layers.extend({
       initialize: function (b, o, opts, groups) {
@@ -792,7 +722,7 @@
       { position: 'topright', collapsed: true, autoZIndex: false }, groupOf);
     layersControl.addTo(map);
 
-    ['https://wayback.maptiles.arcgis.com', 'https://server.arcgisonline.com', 'https://tiles.maps.eox.at'].forEach(preconnect);
+    ['https://wayback.maptiles.arcgis.com', 'https://server.arcgisonline.com'].forEach(preconnect);
     if (RAISE_MAP_MAX_ZOOM && map.options.maxZoom !== undefined && map.options.maxZoom < WAYBACK_VIEW_MAX_ZOOM) {
       try { map.setMaxZoom(WAYBACK_VIEW_MAX_ZOOM); } catch (e) {}
     }
@@ -856,7 +786,6 @@
       var trigger = function () {
         evs.forEach(function (ev) { ctl.removeEventListener(ev, trigger); });
         preconnect('https://server.arcgisonline.com');
-        preconnect('https://tiles.maps.eox.at');
         loadWayback();
       };
       evs.forEach(function (ev) { ctl.addEventListener(ev, trigger, { passive: true }); });
@@ -1999,7 +1928,7 @@
       };
     }
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.17)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.18)');
   }
 
   function start() {
