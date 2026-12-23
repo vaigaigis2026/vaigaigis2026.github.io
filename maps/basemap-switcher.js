@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.23: Fast zoom by default, quicker tile updates, more tiles kept in memory; v3.22: fewer Esri reloads and depth checks, gap cover restored for Esri; v3.21: zoom stops at each basemap's own limit; v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.24: every basemap zooms to 22, enlarging its last real tiles; v3.23: Fast zoom by default, quicker tile updates, more tiles kept in memory; v3.22: fewer Esri reloads and depth checks, gap cover restored for Esri; v3.21: zoom stops at each basemap's own limit; v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -22,14 +22,14 @@
   var WAYBACK_TILE_URL =
     'https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/{rel}/{z}/{y}/{x}';
   var WAYBACK_YEARS = [2014, 2016, 2018, 2020, 2022];
-  // Wayback tiles go up to zoom 19, and the zoom stops there.
+  // Wayback tiles go up to zoom 19; deeper than that they are enlarged.
   var WAYBACK_NATIVE_ZOOM = 19;
-  var WAYBACK_VIEW_MAX_ZOOM = 19;
+  var WAYBACK_VIEW_MAX_ZOOM = 22;
   // If the plate limits the map to a shallower zoom, raise it so the deep zoom of these layers can be used.
   var RAISE_MAP_MAX_ZOOM = true;
 
   // --- Esri World Imagery depth ---
-  // Esri's tilemap says which tiles really exist. The zoom stops at the deepest one at the view centre.
+  // Esri's tilemap says which tiles really exist. Deeper than that, the last real tile is enlarged.
   var ESRI_TILEMAP_URL =
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tilemap/{z}/{y}/{x}/8/8';
   var ESRI_SAFE_ZOOM = 17;   // used only if the tilemap cannot be read
@@ -682,7 +682,7 @@
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       {
         attribution: 'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
-        maxZoom: ESRI_TOP_ZOOM, maxNativeZoom: ESRI_SAFE_ZOOM, crossOrigin: true
+        maxZoom: WAYBACK_VIEW_MAX_ZOOM, maxNativeZoom: ESRI_SAFE_ZOOM, crossOrigin: true
       }
     );
 
@@ -714,7 +714,7 @@
     var gibsTrue = tile(
       'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/' + GIBS_LAYER + '/default/' +
         gibsDate + '/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg',
-      { attribution: 'Imagery: NASA GIBS / EOSDIS (NOAA-20 VIIRS, ' + gibsDate + ')', maxZoom: 9, maxNativeZoom: 9 }
+      { attribution: 'Imagery: NASA GIBS / EOSDIS (NOAA-20 VIIRS, ' + gibsDate + ')', maxZoom: 22, maxNativeZoom: 9 }
     );
     warnOnce(gibsTrue, 'NASA VIIRS true colour');
     addBase('NASA VIIRS true colour', gibsTrue, 'Regional landscape context');
@@ -825,8 +825,7 @@
       try { map.setMaxZoom(WAYBACK_VIEW_MAX_ZOOM); } catch (e) {}
     }
 
-    // ---------------- Esri World Imagery: zoom to its own deepest level ----------------
-    var usualMaxZoom = map.options.maxZoom;
+    // ---------------- Esri World Imagery: find its own deepest level ----------------
     var esriCache = {}, esriCheck = 0;
 
     // true / false = the tile exists or not; null = could not find out
@@ -851,7 +850,6 @@
       if (!map.hasLayer(esriImagery)) return;
       if (map.getZoom() < ESRI_SAFE_ZOOM - 1) {                 // far out: no need to ask Esri yet
         esriCheck++;
-        if (map.options.maxZoom !== ESRI_SAFE_ZOOM) map.setMaxZoom(ESRI_SAFE_ZOOM);
         return;
       }
       var ticket = ++esriCheck, center = map.getCenter(), levels = [];
@@ -860,14 +858,13 @@
         if (ticket !== esriCheck || !map.hasLayer(esriImagery)) return;     // the view has moved on
         var depth = ESRI_SAFE_ZOOM;
         for (var i = 0; i < found.length && found[i] === true; i++) depth = levels[i];
-        if (found[0] === null) console.warn('[basemap-switcher] Esri tilemap not readable; zoom held at ' + depth);
+        if (found[0] === null) console.warn('[basemap-switcher] Esri tilemap not readable; using imagery level ' + depth);
         var old = esriImagery.options.maxNativeZoom;
         if (old !== depth) {
           esriImagery.options.maxNativeZoom = depth;
           // reload only if the tiles on screen are actually affected
           if (map.getZoom() > Math.min(old, depth)) esriImagery.redraw();
         }
-        if (map.options.maxZoom !== depth) map.setMaxZoom(depth);
       });
     }
 
@@ -875,24 +872,13 @@
     esriImagery.on('remove', function () {
       map.off('moveend', updateEsriDepth);
       esriCheck++;
-      map.options.maxZoom = usualMaxZoom;
-      map.fire('zoomlevelschange');
     });
     if (map.hasLayer(esriImagery)) { map.on('moveend', updateEsriDepth); updateEsriDepth(); }
 
-    // ---------------- Other basemaps: stop at each one's own limit ----------------
-    function capZoom(layer, cap) {
-      function apply() { if (map.hasLayer(layer)) map.setMaxZoom(cap); }
-      layer.on('add', function () { setTimeout(apply, 0); });
-      layer.on('remove', function () {
-        map.options.maxZoom = usualMaxZoom;
-        map.fire('zoomlevelschange');
-      });
-      apply();
-    }
-    capZoom(osmLayer, 19);
-    capZoom(topoLayer, 17);
-    capZoom(gibsTrue, 9);
+    // ---------------- All basemaps zoom to 22 ----------------
+    osmLayer.options.maxZoom = 22;   osmLayer.options.maxNativeZoom = 19;
+    topoLayer.options.maxZoom = 22;  topoLayer.options.maxNativeZoom = 17;
+    map.setMaxZoom(22);
 
     // ---------------- Esri Wayback (on demand) ----------------
     function waybackLayer(rel, date) {
@@ -902,7 +888,6 @@
       });
       warnOnce(layer, 'Wayback ' + (date || rel), { tileFallback: true, detectNoData: true });
       attachUnderlay(layer);
-      capZoom(layer, WAYBACK_NATIVE_ZOOM);
       return layer;
     }
 
@@ -2189,7 +2174,7 @@
       };
     }
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.23)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.24)');
   }
 
   function start() {
