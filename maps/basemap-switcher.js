@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.19: map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -27,6 +27,13 @@
   var WAYBACK_VIEW_MAX_ZOOM = 21;
   // If the plate limits the map to a shallower zoom, raise it so the deep zoom of these layers can be used.
   var RAISE_MAP_MAX_ZOOM = true;
+
+  // --- Esri World Imagery depth ---
+  // Esri's tilemap says which tiles really exist. The zoom stops at the deepest one at the view centre.
+  var ESRI_TILEMAP_URL =
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tilemap/{z}/{y}/{x}/8/8';
+  var ESRI_SAFE_ZOOM = 17;   // used only if the tilemap cannot be read
+  var ESRI_TOP_ZOOM = 23;
   var WAYBACK_CACHE_KEY = 'vaigai_wayback_v1';
   var WAYBACK_CACHE_DAYS = 7;
 
@@ -675,7 +682,7 @@
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       {
         attribution: 'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
-        maxZoom: 20, maxNativeZoom: 18, crossOrigin: true
+        maxZoom: ESRI_TOP_ZOOM, maxNativeZoom: ESRI_SAFE_ZOOM, crossOrigin: true
       }
     );
 
@@ -692,8 +699,7 @@
     });
     if (!existingBase) warnOnce(osmLayer, 'OpenStreetMap');
     addBase('OpenStreetMap', osmLayer, 'Roads, villages, place names');
-    warnOnce(esriImagery, 'Esri World Imagery', { tileFallback: true, detectNoData: true });
-    attachUnderlay(esriImagery);
+    warnOnce(esriImagery, 'Esri World Imagery');
     addBase('Esri World Imagery', esriImagery, 'Spot mounds, fields, channels');
 
     var topoLayer = tile(
@@ -817,6 +823,54 @@
     if (RAISE_MAP_MAX_ZOOM && map.options.maxZoom !== undefined && map.options.maxZoom < WAYBACK_VIEW_MAX_ZOOM) {
       try { map.setMaxZoom(WAYBACK_VIEW_MAX_ZOOM); } catch (e) {}
     }
+
+    // ---------------- Esri World Imagery: zoom to its own deepest level ----------------
+    var usualMaxZoom = map.options.maxZoom;
+    var esriCache = {}, esriCheck = 0;
+
+    // true / false = the tile exists or not; null = could not find out
+    function esriHasTile(z, center) {
+      var pt = map.project(center, z).divideBy(256).floor();
+      var left = pt.x - (pt.x % 8), top = pt.y - (pt.y % 8);
+      var url = L.Util.template(ESRI_TILEMAP_URL, { z: z, y: top, x: left });
+      if (!esriCache[url]) {
+        esriCache[url] = fetchWithTimeout(url, {}, 8000)
+          .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+        esriCache[url].catch(function () { delete esriCache[url]; });
+      }
+      return esriCache[url].then(function (j) {
+        if (!j || !j.data) return null;
+        var loc = j.location || { left: left, top: top, width: 8 };
+        var i = (pt.y - loc.top) * loc.width + (pt.x - loc.left);
+        return j.data[i] === 1;
+      }).catch(function () { return null; });
+    }
+
+    function updateEsriDepth() {
+      if (!map.hasLayer(esriImagery)) return;
+      var ticket = ++esriCheck, center = map.getCenter(), levels = [];
+      for (var z = ESRI_SAFE_ZOOM + 1; z <= ESRI_TOP_ZOOM; z++) levels.push(z);
+      Promise.all(levels.map(function (z) { return esriHasTile(z, center); })).then(function (found) {
+        if (ticket !== esriCheck || !map.hasLayer(esriImagery)) return;     // the view has moved on
+        var depth = ESRI_SAFE_ZOOM;
+        for (var i = 0; i < found.length && found[i] === true; i++) depth = levels[i];
+        if (found[0] === null) console.warn('[basemap-switcher] Esri tilemap not readable; zoom held at ' + depth);
+        if (esriImagery.options.maxNativeZoom !== depth) {
+          esriImagery.options.maxNativeZoom = depth;
+          esriImagery.redraw();
+        }
+        if (map.options.maxZoom !== depth) map.setMaxZoom(depth);
+      });
+    }
+
+    esriImagery.on('add', function () { map.on('moveend', updateEsriDepth); setTimeout(updateEsriDepth, 0); });
+    esriImagery.on('remove', function () {
+      map.off('moveend', updateEsriDepth);
+      esriCheck++;
+      map.options.maxZoom = usualMaxZoom;
+      map.fire('zoomlevelschange');
+    });
+    if (map.hasLayer(esriImagery)) { map.on('moveend', updateEsriDepth); updateEsriDepth(); }
 
     // ---------------- Esri Wayback (on demand) ----------------
     function waybackLayer(rel, date) {
@@ -2112,7 +2166,7 @@
       };
     }
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.19)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.20)');
   }
 
   function start() {
