@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.18: Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.19: map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -255,9 +255,23 @@
       '.bms-exp-status.bms-err{border-left-color:#e5484d;}' +
       '.bms-exp-status button{flex:none;background:transparent;border:1px solid #666;color:#fff;border-radius:6px;padding:2px 9px;cursor:pointer;font:12px system-ui,sans-serif;}' +
 
+      // ---- map plates: list in the layer control + compare two plates (full screen only) ----
+      '.bms-plates-sec{display:none;}' +
+      '.bms-fs .bms-plates-sec{display:block;}' +
+      '.bms-plate-item{display:flex;align-items:baseline;gap:8px;width:100%;box-sizing:border-box;margin:1px 0;padding:5px 8px;border:0;border-radius:6px;' +
+      'background:transparent;color:var(--bms-text);cursor:pointer;text-align:left;font:12.5px/1.3 system-ui,sans-serif;}' +
+      '.bms-plate-item b{flex:none;min-width:20px;color:var(--bms-mute);font-weight:600;}' +
+      '.bms-plate-item:hover{background:var(--bms-bg2);}' +
+      '.bms-plate-current{background:rgba(245,165,36,.18);color:var(--bms-accent-text);cursor:default;}' +
+      '.bms-plate-current b{color:var(--bms-accent-text);}' +
+      '.bms-swipe-plate{position:absolute;top:0;left:0;width:100%;height:100%;border:0;z-index:900;background:#fff;}' +
+      '.bms-plate-badge{position:absolute;top:10px;z-index:950;max-width:34%;padding:5px 10px;border-radius:8px;background:rgba(17,17,17,.84);' +
+      'color:#fff;font:600 12px/1.3 system-ui,sans-serif;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.35);}' +
+      '.bms-badge-left{left:54px;}.bms-badge-right{right:54px;text-align:right;}' +
+
       // ---- hide controls while the map is captured for download ----
       '.bms-capturing .leaflet-control-layers,.bms-capturing .bms-tools,.bms-capturing .bms-panel,' +
-      '.bms-capturing .bms-notice,.bms-capturing .bms-swipe{visibility:hidden!important;}' +
+      '.bms-capturing .bms-notice,.bms-capturing .bms-swipe,.bms-capturing .bms-swipe-plate,.bms-capturing .bms-plate-badge{visibility:hidden!important;}' +
       '.bms-tools-menu button.bms-first-dl{border-top:2px solid var(--bms-line);}' +
 
       // ---- full screen ----
@@ -639,6 +653,7 @@
     }
 
     var trayHook = function () {};      // set below; called when full screen starts / ends
+    var fsRefreshHook = null;           // set by the Tools control; re-applies the full-screen state
 
     var baseMaps = {}, overlays = {}, baseRegistry = {}, groupOf = {};
     var GRP_BASE = 'Basemaps';
@@ -698,6 +713,80 @@
     addBase('NASA VIIRS true colour', gibsTrue, 'Regional landscape context');
 
     // ---------------- Layers control ----------------
+    // ===============================================================
+    // MAP PLATES: the atlas's own list of plates, so a viewer can switch plate (and compare two) in full screen
+    // ===============================================================
+    var platesCache = null;
+    function parentWin() {
+      try { return (window.parent && window.parent !== window && window.parent.document) ? window.parent : null; } catch (e) { return null; }
+    }
+    function getPlates() {
+      if (platesCache) return platesCache;
+      var list = [], pw = parentWin();
+      if (pw) {
+        try {                                              // the atlas page keeps them in its PLATES list
+          list = JSON.parse(pw.eval('JSON.stringify(PLATES.filter(function (p) { return p.ready; }).map(function (p) {' +
+            ' return { n: p.n, slug: p.slug, title: p.title, file: p.file, v: p.v || 1 }; }))')) || [];
+        } catch (e) { list = []; }
+        if (!list.length) {                                // otherwise read the atlas's own plate links
+          try {
+            [].forEach.call(pw.document.querySelectorAll('.plate-link'), function (el, i) {
+              var slug = el.dataset && el.dataset.slug;
+              if (slug) list.push({ n: i + 1, slug: slug, title: el.textContent.replace(/\s+/g, ' ').trim(), file: '', v: 1 });
+            });
+          } catch (e) {}
+        }
+      }
+      platesCache = list;
+      return list;
+    }
+    function plateBySlug(slug) {
+      var l = getPlates();
+      for (var i = 0; i < l.length; i++) if (l[i].slug === slug) return l[i];
+      return null;
+    }
+    function currentPlateSlug() {
+      var pw = parentWin();
+      try { if (pw) { var h = pw.location.hash.replace(/^#/, ''); if (h) return h; } } catch (e) {}
+      var l = getPlates(), path = window.location.pathname;
+      for (var i = 0; i < l.length; i++) if (l[i].file && path.indexOf(l[i].file.split('/').pop().split('?')[0]) !== -1) return l[i].slug;
+      return '';
+    }
+    function plateUrl(p) {
+      var pw = parentWin();
+      return new URL(p.file + (p.file.indexOf('?') === -1 ? '?v=' + (p.v || 1) : ''), pw ? pw.document.baseURI : document.baseURI).href;
+    }
+    function goToPlate(p) {
+      showNotice('Opening plate ' + p.n + '\u2026', 2500);
+      var pw = parentWin();
+      if (pw) { try { pw.location.hash = '#' + p.slug; return; } catch (e) {} }   // the atlas page switches the plate itself
+      if (p.file) window.location.href = plateUrl(p);
+    }
+    function buildPlatesSection() {
+      var plates = getPlates();
+      if (!plates.length) return null;
+      var cur = currentPlateSlug();
+      var sec = document.createElement('div');
+      sec.className = 'bms-plates-sec';
+      var head = L.DomUtil.create('div', 'bms-group', sec);
+      head.textContent = 'Map plates (' + plates.length + ') \u2014 tap to open';
+      plates.forEach(function (p) {
+        var b = L.DomUtil.create('button', 'bms-plate-item' + (p.slug === cur ? ' bms-plate-current' : ''), sec);
+        b.type = 'button';
+        var num = L.DomUtil.create('b', '', b);
+        num.textContent = (p.n < 10 ? '0' : '') + p.n;
+        var txt = L.DomUtil.create('span', '', b);
+        txt.textContent = p.title;
+        if (p.slug === cur) b.setAttribute('aria-current', 'true');
+        L.DomEvent.on(b, 'click', function (ev) {
+          L.DomEvent.stop(ev);
+          if (p.slug !== cur) goToPlate(p);
+        });
+      });
+      return sec;
+    }
+    var platesSection = buildPlatesSection();
+
     var GroupedLayers = L.Control.Layers.extend({
       initialize: function (b, o, opts, groups) {
         this._groupOf = groups;
@@ -705,7 +794,9 @@
       },
       _update: function () {
         this._lastGroup = {};
-        return L.Control.Layers.prototype._update.call(this);
+        var r = L.Control.Layers.prototype._update.call(this);
+        if (platesSection && this._baseLayersList) this._baseLayersList.appendChild(platesSection);   // shown in full screen only (CSS)
+        return r;
       },
       _addItem: function (obj) {
         var g = this._groupOf[obj.name];
@@ -997,6 +1088,12 @@
 
     // ---- swipe (compare two basemaps) ----
     function swipeUpdate() {
+      if (swipeState.on && swipeState.frame) {                         // a plate on the right: clip the other plate's page
+        var fx = map.getSize().x * swipeState.pos;
+        swipeState.frame.style.clipPath = swipeState.frame.style.webkitClipPath = 'inset(0 0 0 ' + fx + 'px)';
+        if (swipeState.div) swipeState.div.style.left = fx + 'px';
+        return;
+      }
       if (!swipeState.on || !swipeState.layer) return;
       var c = swipeState.layer.getContainer && swipeState.layer.getContainer();
       if (!c) return;
@@ -1008,8 +1105,75 @@
       swipeState.div.style.left = x + 'px';
     }
 
+    // ---- the other plate, shown beside this one (its map only, linked pan and zoom) ----
+    function clearSwipePlate() {
+      var st = swipeState;
+      if (st.pollTimer) { clearTimeout(st.pollTimer); st.pollTimer = null; }
+      if (st.sync) {
+        try { map.off('move zoom moveend zoomend', st.sync.toB); } catch (e) {}
+        try { st.sync.bm.off('move zoom moveend zoomend', st.sync.toA); } catch (e) {}
+        st.sync = null;
+      }
+      if (st.frame && st.frame.parentNode) st.frame.parentNode.removeChild(st.frame);
+      st.frame = null;
+      if (st.badges) { st.badges.forEach(function (b) { if (b.parentNode) b.parentNode.removeChild(b); }); st.badges = null; }
+    }
+
+    function prepareEmbeddedPlate(fr) {
+      var tries = 0;
+      (function look() {
+        if (swipeState.frame !== fr) return;
+        var w = null, bm = null;
+        try { w = fr.contentWindow; bm = w && w.map; } catch (e) {}
+        if (bm && w.L && bm instanceof w.L.Map) { ready(w, bm); return; }
+        if (++tries > 100) { showNotice('The other plate did not finish loading.', 4000); return; }
+        swipeState.pollTimer = setTimeout(look, 150);
+      })();
+      function ready(w, bm) {
+        var d = w.document, c = bm.getContainer();
+        c.classList.add('bms-embed-map');                         // show only its map, filling the frame (no side panel)
+        var st = d.createElement('style');
+        st.textContent = 'html,body{overflow:hidden!important}.bms-embed-map{position:fixed!important;top:0!important;left:0!important;' +
+          'right:0!important;bottom:0!important;width:100%!important;height:100%!important;margin:0!important;z-index:2147483000!important}';
+        d.head.appendChild(st);
+        try { bm.invalidateSize(); } catch (e) {}
+        var syncing = false;
+        function toB() { if (syncing) return; syncing = true; try { bm.setView(map.getCenter(), map.getZoom(), { animate: false }); } catch (e) {} syncing = false; }
+        function toA() { if (syncing) return; syncing = true; try { map.setView(bm.getCenter(), bm.getZoom(), { animate: false }); } catch (e) {} syncing = false; }
+        map.on('move zoom moveend zoomend', toB);
+        bm.on('move zoom moveend zoomend', toA);
+        swipeState.sync = { toB: toB, toA: toA, bm: bm };
+        toB();
+        swipeUpdate();
+      }
+    }
+
+    function swipeSetPlate(slug) {
+      var p = plateBySlug(slug);
+      if (!p || !p.file) { showNotice('This plate cannot be shown beside another one.', 3500); return; }
+      var fr = document.createElement('iframe');
+      fr.className = 'bms-swipe-plate';
+      fr.title = 'Plate ' + p.n + ': ' + p.title;
+      container.appendChild(fr);
+      swipeState.frame = fr;
+      var cur = plateBySlug(currentPlateSlug());
+      var left = document.createElement('div'), right = document.createElement('div');
+      left.className = 'bms-plate-badge bms-badge-left';
+      right.className = 'bms-plate-badge bms-badge-right';
+      left.textContent = cur ? 'Plate ' + cur.n + ' — ' + cur.title : 'This plate';
+      right.textContent = 'Plate ' + p.n + ' — ' + p.title;
+      container.appendChild(left);
+      container.appendChild(right);
+      swipeState.badges = [left, right];
+      fr.addEventListener('load', function () { prepareEmbeddedPlate(fr); });
+      fr.src = plateUrl(p);
+      swipeUpdate();
+    }
+
     function swipeSetLayer(name) {
       if (swipeState.layer) { map.removeLayer(swipeState.layer); swipeState.layer = null; }
+      clearSwipePlate();
+      if (String(name).indexOf('plate:') === 0) { swipeSetPlate(String(name).slice(6)); return; }
       var src = baseRegistry[name];
       if (!src || !src._url || typeof src.constructor !== 'function') {
         if (src) showNotice('Swipe supports URL tile basemaps only for "' + name + '".', 3500);
@@ -1032,6 +1196,20 @@
         o.value = n; o.textContent = n;
         sel.appendChild(o);
       });
+      var plates = container.classList.contains('bms-fs') ? getPlates() : [];     // plates: in full screen only
+      var curSlug = currentPlateSlug();
+      var usable = plates.filter(function (p) { return p.file && p.slug !== curSlug; });
+      if (usable.length) {
+        var grp = document.createElement('optgroup');
+        grp.label = 'Map plates';
+        usable.forEach(function (p) {
+          var o = document.createElement('option');
+          o.value = 'plate:' + p.slug;
+          o.textContent = 'Plate ' + p.n + ' \u2014 ' + p.title;
+          grp.appendChild(o);
+        });
+        sel.appendChild(grp);
+      }
       sel.value = keep || 'Esri World Imagery';
       if (!sel.value) sel.selectedIndex = 0;
     }
@@ -1064,8 +1242,8 @@
       map.on('move zoom resize', swipeUpdate);
 
       showPanel('Swipe compare',
-        'Left side: the basemap currently selected in the layer control.<br>Right side: ' +
-        '<select id="bms-sw"></select><br><small>Drag the white bar. Wayback years appear once the layer list has loaded.</small>',
+        'Left side: the map currently shown (this plate, with the basemap selected in the layer control).<br>Right side: ' +
+        '<select id="bms-sw"></select><br><small>Drag the white bar. Wayback years appear once the layer list has loaded. In full screen the other map plates are listed too.</small>',
         [{ label: 'Stop', fn: function () { stopSwipe(); hidePanel(); } }]);
       swipeFillSelect();
       var sel = panelBody.querySelector('#bms-sw');
@@ -1079,6 +1257,7 @@
       swipeState.on = false;
       map.off('move zoom resize', swipeUpdate);
       if (swipeState.layer) { map.removeLayer(swipeState.layer); swipeState.layer = null; }
+      clearSwipePlate();
       if (swipeState.div && swipeState.div.parentNode) swipeState.div.parentNode.removeChild(swipeState.div);
       swipeState.div = null;
       map.dragging.enable();
@@ -1296,6 +1475,8 @@
         }
         function fsRefresh() {
           trayHook(isFs());
+          if (isFs()) L.DomUtil.addClass(container, 'bms-fs'); else L.DomUtil.removeClass(container, 'bms-fs');
+          if (swipeState.on) swipeFillSelect();
           fsBtn.innerHTML = (isFs() ? ICON_FS_OFF : ICON_FS_ON) + '<span>' + (isFs() ? 'Exit full screen' : 'Full screen') + '</span>';
           fsBtn.title = isFs() ? 'Return to the normal page view (Esc)' : 'Full screen: the map together with its layers panel';
           setTimeout(function () { map.invalidateSize(); }, 150);
@@ -1342,11 +1523,11 @@
           } catch (e) { return Promise.reject(e); }
         }
         function enterFs() {
-          // 1) the plate page itself (map + layers panel); 2) the iframe element from the atlas page; 3) fill the window
-          tryRequest(document.documentElement).catch(function () {
-            var fe = frameEl();
-            if (fe) return tryRequest(fe);
-            throw new Error('no frame');
+          // 1) the atlas iframe holding this plate; 2) the plate page itself; 3) fill the window
+          // the iframe itself first (it stays in full screen when another plate is opened), then the plate page
+          var fe0 = frameEl();
+          (fe0 ? tryRequest(fe0) : Promise.reject(new Error('no frame'))).catch(function () {
+            return tryRequest(document.documentElement);
           }).catch(function () {
             pseudoOn();
           }).then(function () {
@@ -1372,6 +1553,7 @@
             pdoc.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && pseudoMode) pseudoOff(); });
           }
         } catch (e) {}
+        fsRefreshHook = fsRefresh;
         fsRefresh();
 
         // ---- zoom speed: fixed, predictable steps for the mouse wheel / trackpad ----
@@ -1789,6 +1971,8 @@
       if (!TRAY_ENABLED) return;
       if (fullScreen) enableTray(); else disableTray();
     };
+    if (fsRefreshHook) setTimeout(function () { fsRefreshHook(); }, 0);      // a plate opened inside full screen gets its tray at once
+
     function enableTray() {
       if (trayState) return;
       var panel = (trayPanelCache && document.body.contains(trayPanelCache)) ? trayPanelCache : findSidePanel();
@@ -1928,7 +2112,7 @@
       };
     }
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.18)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.19)');
   }
 
   function start() {
