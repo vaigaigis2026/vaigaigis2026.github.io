@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.16: tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; Sentinel-2 zoom fixes, tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.17: quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; Sentinel-2 zoom fixes, tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -503,6 +503,60 @@
       img.src = url;
     }
 
+    // Esri answers with a plain grey "Map data not yet available" picture (a normal 200 reply, so no error)
+    // where it has no imagery at a deep zoom. Recognise it: almost no colour, almost no contrast, light grey.
+    // Returns true / false, or null when the browser does not allow reading the picture (no CORS).
+    function looksLikeNoData(img) {
+      try {
+        var c = document.createElement('canvas');
+        c.width = c.height = 24;
+        var ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, 24, 24);
+        var d = ctx.getImageData(0, 0, 24, 24).data, n = 576, sum = 0, sumSq = 0, sat = 0;
+        for (var i = 0; i < d.length; i += 4) {
+          var l = (d[i] + d[i + 1] + d[i + 2]) / 3;
+          sum += l; sumSq += l * l;
+          sat += Math.max(Math.abs(d[i] - d[i + 1]), Math.abs(d[i + 1] - d[i + 2]));
+        }
+        var mean = sum / n, sd = Math.sqrt(Math.max(0, sumSq / n - mean * mean));
+        return (sat / n) < 5 && sd < 14 && mean > 170 && mean < 250;
+      } catch (e) { return null; }
+    }
+
+    // These servers allow reading tile pixels (CORS). If one ever does not, switch that off instead of breaking the layer.
+    function corsProbe(layer) {
+      if (layer._bmsProbed) return;
+      layer._bmsProbed = true;
+      var url;
+      try { url = L.Util.template(layer._url, { x: 3, y: 3, z: 3, s: 'a', r: '' }); } catch (e) { return; }
+      loadCorsImage(url, function (ok) {
+        if (ok) return;
+        var plain = new Image();
+        plain.onload = function () {
+          layer.options.crossOrigin = false;
+          layer._bmsNoPixels = true;
+          if (layer._map) layer.redraw();
+          console.info('[basemap-switcher] this tile server does not allow pixel access; grey-tile detection is off for it.');
+        };
+        plain.src = url;
+      });
+    }
+
+    // A blurry, low-detail copy of the same imagery kept underneath (one tile = 4 x 4 normal tiles, loaded from two
+    // zoom levels up). Where a sharp tile has not arrived yet, this shows instead of a grey square.
+    function attachUnderlay(layer) {
+      var o = layer.options;
+      var under = L.tileLayer(layer._url, {
+        tileSize: 1024, zoomOffset: -2, minZoom: 4, maxZoom: o.maxZoom, maxNativeZoom: o.maxNativeZoom,
+        updateWhenIdle: false, updateWhenZooming: false, updateInterval: 100, keepBuffer: 3,
+        className: 'bms-underlay', zIndex: 0, attribution: ''
+      });
+      under._bmsUnderlay = true;
+      layer.on('add', function () { if (!map.hasLayer(under)) under.addTo(map); });
+      layer.on('remove', function () { if (map.hasLayer(under)) map.removeLayer(under); });
+      return under;
+    }
+
     function coverWithParent(layer, coords, cb) {
       var o = layer.options;
       if (o.tms || !layer._url) { cb(null); return; }
@@ -514,6 +568,7 @@
         try { url = L.Util.template(layer._url, { x: px, y: py, z: urlZ - k, s: sub, r: '' }); } catch (e) { cb(null); return; }
         loadCorsImage(url, function (img) {
           if (!img) { attempt(k + 1); return; }                  // not there either: look one level further up
+          if (layer._bmsDetect && !layer._bmsNoPixels && looksLikeNoData(img) === true) { attempt(k + 1); return; }
           try {
             var size = img.naturalWidth || 256, part = size / (1 << k);
             var c = document.createElement('canvas');
@@ -564,34 +619,53 @@
         }
         failedForGood(e);
       }
+      layer._bmsDetect = !!opts.detectNoData;
+
+      // Put an enlarged coarser tile where the real one is missing / has no data, and try the real one again later
+      function useFallback(t, coords, original, onFail) {
+        t._bmsFb = 'busy';
+        coverWithParent(layer, coords, function (data) {
+          if (data && t.getAttribute('src') === original) {
+            t._bmsFb = 'done';
+            t.src = data;
+            setTimeout(function () { sharpenLater(t, original); }, 2500);
+          } else {
+            t._bmsFb = 'failed';
+            if (onFail) onFail();
+          }
+        });
+      }
+      function sharpenLater(t, original) {
+        if (!t.parentNode || String(t.getAttribute('src')).indexOf('data:') !== 0) return;
+        loadCorsImage(original, function (img) {
+          if (!img) return;
+          if (layer._bmsDetect && !layer._bmsNoPixels && looksLikeNoData(img) === true) return;   // still no data there
+          if (t.parentNode && String(t.getAttribute('src')).indexOf('data:') === 0) { t._bmsFb = 'sharp'; t.src = original; }
+        });
+      }
+
       layer.on('tileerror', function (e) {
         var t = e.tile;
         if (!t) return;
         if (t._bmsFb === 'busy' || t._bmsFb === 'done') return;
         if (opts.tileFallback && e.coords && !t._bmsFb) {
-          t._bmsFb = 'busy';
-          var original = t.getAttribute('src');
-          coverWithParent(layer, e.coords, function (data) {
-            if (data && t.getAttribute('src') === original) {
-              t._bmsFb = 'done';
-              t.src = data;                                       // enlarged coarser tile instead of a blank square
-              setTimeout(function () {                            // once more later: maybe the real tile loads now
-                if (!t.parentNode || String(t.getAttribute('src')).indexOf('data:') !== 0) return;
-                var again = new Image();
-                again.onload = function () {
-                  if (t.parentNode && String(t.getAttribute('src')).indexOf('data:') === 0) { t._bmsFb = 'sharp'; t.src = original; }
-                };
-                again.src = original;
-              }, 2500);
-            } else {
-              t._bmsFb = 'failed';
-              retryOrFail(e);
-            }
-          });
+          useFallback(t, e.coords, t.getAttribute('src'), function () { retryOrFail(e); });
           return;
         }
         retryOrFail(e);
       });
+
+      if (opts.detectNoData) {
+        layer.on('tileload', function (e) {
+          var t = e.tile;
+          if (!t || t._bmsChecked || layer._bmsNoPixels || !e.coords) return;
+          t._bmsChecked = true;
+          var r = looksLikeNoData(t);
+          if (r === null) { layer._bmsNoPixels = true; return; }      // cannot read pixels: stop checking
+          if (r === true && !t._bmsFb) useFallback(t, e.coords, t.getAttribute('src'));
+        });
+        layer.on('add', function () { corsProbe(layer); });
+      }
     }
 
     var trayHook = function () {};      // set below; called when full screen starts / ends
@@ -617,7 +691,7 @@
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       {
         attribution: 'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
-        maxZoom: 20, maxNativeZoom: 18
+        maxZoom: 20, maxNativeZoom: 18, crossOrigin: true
       }
     );
 
@@ -634,7 +708,8 @@
     });
     if (!existingBase) warnOnce(osmLayer, 'OpenStreetMap');
     addBase('OpenStreetMap', osmLayer, 'Roads, villages, place names');
-    warnOnce(esriImagery, 'Esri World Imagery', { tileFallback: true });
+    warnOnce(esriImagery, 'Esri World Imagery', { tileFallback: true, detectNoData: true });
+    attachUnderlay(esriImagery);
     addBase('Esri World Imagery', esriImagery, 'Spot mounds, fields, channels');
 
     var topoLayer = tile(
@@ -726,9 +801,10 @@
     function waybackLayer(rel, date) {
       var layer = tile(WAYBACK_TILE_URL.replace('{rel}', rel), {
         attribution: 'Tiles © Esri World Imagery Wayback',
-        maxZoom: WAYBACK_VIEW_MAX_ZOOM, maxNativeZoom: WAYBACK_NATIVE_ZOOM
+        maxZoom: WAYBACK_VIEW_MAX_ZOOM, maxNativeZoom: WAYBACK_NATIVE_ZOOM, crossOrigin: true
       });
-      warnOnce(layer, 'Wayback ' + (date || rel), { tileFallback: true });
+      warnOnce(layer, 'Wayback ' + (date || rel), { tileFallback: true, detectNoData: true });
+      attachUnderlay(layer);
       return layer;
     }
 
@@ -1569,7 +1645,7 @@
           if (!SHARP_EXPORT) return changed;
           map.eachLayer(function (layer) {
             try {
-              if (!(layer instanceof L.TileLayer)) return;
+              if (!(layer instanceof L.TileLayer) || layer._bmsUnderlay) return;
               var o = layer.options;
               var isWms = !!(L.TileLayer.WMS && layer instanceof L.TileLayer.WMS);
               var stock = layer.getTileUrl === L.TileLayer.prototype.getTileUrl ||
@@ -1923,7 +1999,7 @@
       };
     }
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.16)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.17)');
   }
 
   function start() {
