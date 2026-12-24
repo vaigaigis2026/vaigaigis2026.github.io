@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.24: every basemap zooms to 22, enlarging its last real tiles; v3.23: Fast zoom by default, quicker tile updates, more tiles kept in memory; v3.22: fewer Esri reloads and depth checks, gap cover restored for Esri; v3.21: zoom stops at each basemap's own limit; v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.25: plate list grouped by the atlas sections, exact scale lock when comparing plates; v3.24: every basemap zooms to 22, enlarging its last real tiles; v3.23: Fast zoom by default, quicker tile updates, more tiles kept in memory; v3.22: fewer Esri reloads and depth checks, gap cover restored for Esri; v3.21: zoom stops at each basemap's own limit; v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -265,6 +265,9 @@
       // ---- map plates: list in the layer control + compare two plates (full screen only) ----
       '.bms-plates-sec{display:none;}' +
       '.bms-fs .bms-plates-sec{display:block;}' +
+      '.bms-plates-sub{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:8px 0 2px;padding:3px 8px;border-bottom:1px solid var(--bms-line);' +
+      'color:#37474f;font:700 11.5px/1.3 system-ui,sans-serif;}' +
+      '.bms-plates-sub small{flex:none;color:var(--bms-mute);font-weight:500;font-size:10.5px;}' +
       '.bms-plate-item{display:flex;align-items:baseline;gap:8px;width:100%;box-sizing:border-box;margin:1px 0;padding:5px 8px;border:0;border-radius:6px;' +
       'background:transparent;color:var(--bms-text);cursor:pointer;text-align:left;font:12.5px/1.3 system-ui,sans-serif;}' +
       '.bms-plate-item b{flex:none;min-width:20px;color:var(--bms-mute);font-weight:600;}' +
@@ -747,6 +750,31 @@
       platesCache = list;
       return list;
     }
+    var sectionsCache = null;
+    function getSections() {
+      if (sectionsCache) return sectionsCache;
+      var secs = [], pw = parentWin();
+      if (pw) {
+        try { secs = JSON.parse(pw.eval('JSON.stringify(SECTIONS.map(function (x) { return { title: x.title, from: x.from, to: x.to }; }))')) || []; }
+        catch (e) { secs = []; }
+      }
+      sectionsCache = secs;
+      return secs;
+    }
+    // [{ title, range, plates: [...] }] following the atlas's sections; plates outside every section go last
+    function groupedPlates(plates) {
+      var secs = getSections(), used = {}, out = [];
+      function pad2(n) { return (n < 10 ? '0' : '') + n; }
+      secs.forEach(function (sec) {
+        var list = plates.filter(function (p) { return p.n >= sec.from && p.n <= sec.to; });
+        list.forEach(function (p) { used[p.slug] = true; });
+        if (!list.length) return;
+        out.push({ title: sec.title, range: list.length === 1 ? 'Plate ' + pad2(list[0].n) : 'Plates ' + pad2(list[0].n) + '\u2013' + pad2(list[list.length - 1].n), plates: list });
+      });
+      var rest = plates.filter(function (p) { return !used[p.slug]; });
+      if (rest.length) out.push({ title: secs.length ? 'Other plates' : 'Plates', range: '', plates: rest });
+      return out;
+    }
     function plateBySlug(slug) {
       var l = getPlates();
       for (var i = 0; i < l.length; i++) if (l[i].slug === slug) return l[i];
@@ -777,17 +805,23 @@
       sec.className = 'bms-plates-sec';
       var head = L.DomUtil.create('div', 'bms-group', sec);
       head.textContent = 'Map plates (' + plates.length + ') \u2014 tap to open';
-      plates.forEach(function (p) {
-        var b = L.DomUtil.create('button', 'bms-plate-item' + (p.slug === cur ? ' bms-plate-current' : ''), sec);
-        b.type = 'button';
-        var num = L.DomUtil.create('b', '', b);
-        num.textContent = (p.n < 10 ? '0' : '') + p.n;
-        var txt = L.DomUtil.create('span', '', b);
-        txt.textContent = p.title;
-        if (p.slug === cur) b.setAttribute('aria-current', 'true');
-        L.DomEvent.on(b, 'click', function (ev) {
-          L.DomEvent.stop(ev);
-          if (p.slug !== cur) goToPlate(p);
+      groupedPlates(plates).forEach(function (g) {
+        var sub = L.DomUtil.create('div', 'bms-plates-sub', sec);
+        var t = L.DomUtil.create('span', '', sub);
+        t.textContent = g.title;
+        if (g.range) { var r = L.DomUtil.create('small', '', sub); r.textContent = g.range; }
+        g.plates.forEach(function (p) {
+          var b = L.DomUtil.create('button', 'bms-plate-item' + (p.slug === cur ? ' bms-plate-current' : ''), sec);
+          b.type = 'button';
+          var num = L.DomUtil.create('b', '', b);
+          num.textContent = (p.n < 10 ? '0' : '') + p.n;
+          var txt = L.DomUtil.create('span', '', b);
+          txt.textContent = p.title;
+          if (p.slug === cur) b.setAttribute('aria-current', 'true');
+          L.DomEvent.on(b, 'click', function (ev) {
+            L.DomEvent.stop(ev);
+            if (p.slug !== cur) goToPlate(p);
+          });
         });
       });
       return sec;
@@ -1198,13 +1232,49 @@
         st.textContent = 'html,body{overflow:hidden!important}.bms-embed-map{position:fixed!important;top:0!important;left:0!important;' +
           'right:0!important;bottom:0!important;width:100%!important;height:100%!important;margin:0!important;z-index:2147483000!important}';
         d.head.appendChild(st);
+
+        // Same zoom steps and same zoom range on both sides, so they can always sit at exactly the same scale
+        try {
+          if (map.options.zoomSnap !== undefined) bm.options.zoomSnap = map.options.zoomSnap;
+          if (map.options.zoomDelta !== undefined) bm.options.zoomDelta = map.options.zoomDelta;
+          var amin = map.getMinZoom(), amax = map.getMaxZoom();
+          if (isFinite(amin)) bm.setMinZoom(amin);
+          if (isFinite(amax)) bm.setMaxZoom(amax);
+        } catch (e) {}
         try { bm.invalidateSize(); } catch (e) {}
+
+        // One side leads, the other follows. If the follower cannot reach the same zoom, the leader is brought to the
+        // follower's zoom, so the two maps never show different scales.
         var syncing = false;
-        function toB() { if (syncing) return; syncing = true; try { bm.setView(map.getCenter(), map.getZoom(), { animate: false }); } catch (e) {} syncing = false; }
-        function toA() { if (syncing) return; syncing = true; try { map.setView(bm.getCenter(), bm.getZoom(), { animate: false }); } catch (e) {} syncing = false; }
+        function follow(from, to) {
+          if (syncing) return;
+          syncing = true;
+          try {
+            to.setView(from.getCenter(), from.getZoom(), { animate: false });
+            if (Math.abs(to.getZoom() - from.getZoom()) > 1e-6) from.setView(from.getCenter(), to.getZoom(), { animate: false });
+          } catch (e) {}
+          syncing = false;
+        }
+        function toB() { follow(map, bm); }
+        function toA() { follow(bm, map); }
+
+        // Moves made by the viewer on the right plate drive the left one; anything the plate does by itself
+        // (for example fitting its own extent after its data loads) is undone so the two stay locked.
+        var lastUserB = 0;
+        ['pointerdown', 'wheel', 'touchstart', 'keydown'].forEach(function (t) {
+          try { d.addEventListener(t, function () { lastUserB = Date.now(); }, true); } catch (e) {}
+        });
+        try {                                                      // a long drag keeps counting as the viewer's own move
+          d.addEventListener('pointermove', function (ev) { if (ev.buttons || ev.pointerType === 'touch') lastUserB = Date.now(); }, true);
+          d.addEventListener('touchmove', function () { lastUserB = Date.now(); }, true);
+        } catch (e) {}
+        function onBMove() {
+          if (syncing) return;
+          if (Date.now() - lastUserB < 1500) toA(); else toB();
+        }
         map.on('move zoom moveend zoomend', toB);
-        bm.on('move zoom moveend zoomend', toA);
-        swipeState.sync = { toB: toB, toA: toA, bm: bm };
+        bm.on('move zoom moveend zoomend', onBMove);
+        swipeState.sync = { toB: toB, toA: onBMove, bm: bm };
         toB();
         swipeUpdate();
       }
@@ -1262,15 +1332,17 @@
       var curSlug = currentPlateSlug();
       var usable = plates.filter(function (p) { return p.file && p.slug !== curSlug; });
       if (usable.length) {
-        var grp = document.createElement('optgroup');
-        grp.label = 'Map plates';
-        usable.forEach(function (p) {
-          var o = document.createElement('option');
-          o.value = 'plate:' + p.slug;
-          o.textContent = 'Plate ' + p.n + ' \u2014 ' + p.title;
-          grp.appendChild(o);
+        groupedPlates(usable).forEach(function (g) {
+          var grp = document.createElement('optgroup');
+          grp.label = 'Map plates \u2014 ' + g.title;
+          g.plates.forEach(function (p) {
+            var o = document.createElement('option');
+            o.value = 'plate:' + p.slug;
+            o.textContent = 'Plate ' + p.n + ' \u2014 ' + p.title;
+            grp.appendChild(o);
+          });
+          sel.appendChild(grp);
         });
-        sel.appendChild(grp);
       }
       sel.value = keep || 'Esri World Imagery';
       if (!sel.value) sel.selectedIndex = 0;
@@ -2174,7 +2246,7 @@
       };
     }
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.24)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.25)');
   }
 
   function start() {
