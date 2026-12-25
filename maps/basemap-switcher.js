@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.28: force same zoom+centre on plate swipe (expose __BMS_MAP__, stronger finder, keep-alive); v3.27: other plate measured and aligned on screen tile by tile, plate comparison closes cleanly when leaving full screen; v3.26: plates registered to the exact same screen pixel when compared; v3.25: plate list grouped by the atlas sections, exact scale lock when comparing plates; v3.24: every basemap zooms to 22, enlarging its last real tiles; v3.23: Fast zoom by default, quicker tile updates, more tiles kept in memory; v3.22: fewer Esri reloads and depth checks, gap cover restored for Esri; v3.21: zoom stops at each basemap's own limit; v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.29: the other plate's map is found even when the plate declares it as a top-level const/let (not on window); v3.28: force same zoom+centre on plate swipe (expose __BMS_MAP__, stronger finder, keep-alive); v3.27: other plate measured and aligned on screen tile by tile, plate comparison closes cleanly when leaving full screen; v3.26: plates registered to the exact same screen pixel when compared; v3.25: plate list grouped by the atlas sections, exact scale lock when comparing plates; v3.24: every basemap zooms to 22, enlarging its last real tiles; v3.23: Fast zoom by default, quicker tile updates, more tiles kept in memory; v3.22: fewer Esri reloads and depth checks, gap cover restored for Esri; v3.21: zoom stops at each basemap's own limit; v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -1240,6 +1240,22 @@
           if (a > bestArea && a > 80) { bestArea = a; best = v; }
         } catch (e) {}
       }
+      // A plate usually declares its map as a top-level `const map` / `let map`. That is NOT a property of window,
+      // so w.map cannot see it, but evaluating the name inside the plate's own scripts can.
+      try {
+        ['map', 'leafletMap', 'theMap', 'mainMap', 'plateMap', 'mapObj', 'lmap'].forEach(function (n) {
+          try { consider(w.eval('typeof ' + n + " !== 'undefined' ? " + n + ' : null')); } catch (e) {}
+        });
+      } catch (e) {}
+      // ... and any other name that the plate's own scripts assign a Leaflet map to
+      try {
+        var re = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:new\s+)?L\.[Mm]ap\b/g;
+        [].forEach.call(w.document.scripts, function (sc) {
+          var t = sc.textContent || '', m;
+          re.lastIndex = 0;
+          while ((m = re.exec(t))) { try { consider(w.eval(m[1])); } catch (e) {} }
+        });
+      } catch (e) {}
       try {
         consider(w.__BMS_MAP__);
         consider(w.map);
@@ -2415,7 +2431,7 @@
       };
     }
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.28)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.29)');
   }
 
   function start() {
