@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.25: plate list grouped by the atlas sections, exact scale lock when comparing plates; v3.24: every basemap zooms to 22, enlarging its last real tiles; v3.23: Fast zoom by default, quicker tile updates, more tiles kept in memory; v3.22: fewer Esri reloads and depth checks, gap cover restored for Esri; v3.21: zoom stops at each basemap's own limit; v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.26: plates registered to the exact same screen pixel when compared; v3.25: plate list grouped by the atlas sections, exact scale lock when comparing plates; v3.24: every basemap zooms to 22, enlarging its last real tiles; v3.23: Fast zoom by default, quicker tile updates, more tiles kept in memory; v3.22: fewer Esri reloads and depth checks, gap cover restored for Esri; v3.21: zoom stops at each basemap's own limit; v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -1206,6 +1206,7 @@
       var st = swipeState;
       if (st.pollTimer) { clearTimeout(st.pollTimer); st.pollTimer = null; }
       if (st.sync) {
+        try { if (st.sync.ro) st.sync.ro.disconnect(); } catch (e) {}
         try { map.off('move zoom moveend zoomend', st.sync.toB); } catch (e) {}
         try { st.sync.bm.off('move zoom moveend zoomend', st.sync.toA); } catch (e) {}
         st.sync = null;
@@ -1216,7 +1217,7 @@
     }
 
     function prepareEmbeddedPlate(fr) {
-      var tries = 0;
+      var fr0 = fr, tries = 0;
       (function look() {
         if (swipeState.frame !== fr) return;
         var w = null, bm = null;
@@ -1226,11 +1227,14 @@
         swipeState.pollTimer = setTimeout(look, 150);
       })();
       function ready(w, bm) {
-        var d = w.document, c = bm.getContainer();
-        c.classList.add('bms-embed-map');                         // show only its map, filling the frame (no side panel)
+        var d = w.document, cEl = bm.getContainer();
+        // Put the map straight under <body> so no wrapper of the other plate (header, margin, transform) can shift it,
+        // then make it fill the frame exactly.
+        try { if (cEl.parentNode !== d.body) d.body.appendChild(cEl); } catch (e) {}
+        cEl.classList.add('bms-embed-map');
         var st = d.createElement('style');
-        st.textContent = 'html,body{overflow:hidden!important}.bms-embed-map{position:fixed!important;top:0!important;left:0!important;' +
-          'right:0!important;bottom:0!important;width:100%!important;height:100%!important;margin:0!important;z-index:2147483000!important}';
+        st.textContent = 'html,body{overflow:hidden!important;margin:0!important;padding:0!important}.bms-embed-map{position:fixed!important;top:0!important;left:0!important;' +
+          'right:0!important;bottom:0!important;width:100%!important;height:100%!important;margin:0!important;transform:none!important;z-index:2147483000!important}';
         d.head.appendChild(st);
 
         // Same zoom steps and same zoom range on both sides, so they can always sit at exactly the same scale
@@ -1241,22 +1245,50 @@
           if (isFinite(amin)) bm.setMinZoom(amin);
           if (isFinite(amax)) bm.setMaxZoom(amax);
         } catch (e) {}
-        try { bm.invalidateSize(); } catch (e) {}
+        try { bm.invalidateSize({ animate: false }); } catch (e) {}
+
+        // ---- exact registration ----
+        // Both maps are compared in the same screen frame (this map's box = the frame). Where the other map's box really
+        // sits and how big it is gets measured, so the same landmark always lands on the same screen pixel on both sides.
+        function boxOffset() { var r = cEl.getBoundingClientRect(); return L.point(r.left, r.top); }
+        function setB(latlng, zoom) {                              // latlng at the middle of the frame, on map B
+          bm.setView(latlng, zoom, { animate: false });
+          var cB = bm.getSize().divideBy(2);
+          var want = map.getSize().divideBy(2).subtract(boxOffset());
+          var dxy = cB.subtract(want);
+          if (Math.abs(dxy.x) > 0.5 || Math.abs(dxy.y) > 0.5) bm.panBy(dxy, { animate: false });
+        }
+        function middleOfB() { return bm.containerPointToLatLng(map.getSize().divideBy(2).subtract(boxOffset())); }
 
         // One side leads, the other follows. If the follower cannot reach the same zoom, the leader is brought to the
         // follower's zoom, so the two maps never show different scales.
         var syncing = false;
-        function follow(from, to) {
+        function toB() {
           if (syncing) return;
           syncing = true;
           try {
-            to.setView(from.getCenter(), from.getZoom(), { animate: false });
-            if (Math.abs(to.getZoom() - from.getZoom()) > 1e-6) from.setView(from.getCenter(), to.getZoom(), { animate: false });
+            map.invalidateSize({ animate: false, pan: false });     // this map's real size, not a stale one
+            bm.invalidateSize({ animate: false, pan: false });
+            setB(map.getCenter(), map.getZoom());
+            if (Math.abs(bm.getZoom() - map.getZoom()) > 1e-6) {
+              map.setView(map.getCenter(), bm.getZoom(), { animate: false });
+              setB(map.getCenter(), map.getZoom());
+            }
           } catch (e) {}
           syncing = false;
         }
-        function toB() { follow(map, bm); }
-        function toA() { follow(bm, map); }
+        function toA() {
+          if (syncing) return;
+          syncing = true;
+          try {
+            map.invalidateSize({ animate: false, pan: false });
+            bm.invalidateSize({ animate: false, pan: false });
+            var z = bm.getZoom();
+            map.setView(middleOfB(), z, { animate: false });
+            if (Math.abs(map.getZoom() - z) > 1e-6) setB(map.getCenter(), map.getZoom());
+          } catch (e) {}
+          syncing = false;
+        }
 
         // Moves made by the viewer on the right plate drive the left one; anything the plate does by itself
         // (for example fitting its own extent after its data loads) is undone so the two stay locked.
@@ -1274,7 +1306,17 @@
         }
         map.on('move zoom moveend zoomend', toB);
         bm.on('move zoom moveend zoomend', onBMove);
-        swipeState.sync = { toB: toB, toA: onBMove, bm: bm };
+
+        // The map area can change size without a window resize (a bar appears, the tray opens or closes): re-register
+        var ro = null;
+        try {
+          if (w.ResizeObserver || window.ResizeObserver) {
+            var RO = window.ResizeObserver || w.ResizeObserver;
+            ro = new RO(function () { if (swipeState.frame === fr0) { toB(); swipeUpdate(); } });
+            ro.observe(container);
+          }
+        } catch (e) { ro = null; }
+        swipeState.sync = { toB: toB, toA: onBMove, bm: bm, ro: ro };
         toB();
         swipeUpdate();
       }
@@ -2246,7 +2288,7 @@
       };
     }
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.25)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.26)');
   }
 
   function start() {
