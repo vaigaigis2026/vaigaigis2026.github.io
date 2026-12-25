@@ -1,5 +1,5 @@
 /**
- * basemap-switcher.js  (v3.26: plates registered to the exact same screen pixel when compared; v3.25: plate list grouped by the atlas sections, exact scale lock when comparing plates; v3.24: every basemap zooms to 22, enlarging its last real tiles; v3.23: Fast zoom by default, quicker tile updates, more tiles kept in memory; v3.22: fewer Esri reloads and depth checks, gap cover restored for Esri; v3.21: zoom stops at each basemap's own limit; v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
+ * basemap-switcher.js  (v3.27: other plate measured and aligned on screen tile by tile, plate comparison closes cleanly when leaving full screen; v3.26: plates registered to the exact same screen pixel when compared; v3.25: plate list grouped by the atlas sections, exact scale lock when comparing plates; v3.24: every basemap zooms to 22, enlarging its last real tiles; v3.23: Fast zoom by default, quicker tile updates, more tiles kept in memory; v3.22: fewer Esri reloads and depth checks, gap cover restored for Esri; v3.21: zoom stops at each basemap's own limit; v3.20: Esri World Imagery zoom stops at its own deepest real level for the place in view, no underlay or stretched tiles; map plates listed in full screen (switch, or compare two with Swipe); Sentinel-2 series removed; quick-look underlay and grey-tile repair for Esri / Wayback; tray in full screen only, Wayback to zoom 19+ with no blank tiles, faster tile loading; tile retry; sharper PNG/PDF, fixed-step zoom speed; reliable download with progress and atlas fallback; full screen keeps the layers panel, zoom speed control; Download loads map-export.js on demand; Tools menu fits short maps; PNG/PDF download; full screen; black icon buttons; basemaps, year-wise imagery comparison and measuring tools)
  * ---------------------------------------------------------------
  * Injected into every map plate from the atlas index.html.
  * Adds basemaps and year-wise imagery comparison to whatever
@@ -1207,6 +1207,7 @@
       if (st.pollTimer) { clearTimeout(st.pollTimer); st.pollTimer = null; }
       if (st.sync) {
         try { if (st.sync.ro) st.sync.ro.disconnect(); } catch (e) {}
+        try { if (st.sync.stopRefine) st.sync.stopRefine(); } catch (e) {}
         try { map.off('move zoom moveend zoomend', st.sync.toB); } catch (e) {}
         try { st.sync.bm.off('move zoom moveend zoomend', st.sync.toA); } catch (e) {}
         st.sync = null;
@@ -1216,13 +1217,31 @@
       if (st.badges) { st.badges.forEach(function (b) { if (b.parentNode) b.parentNode.removeChild(b); }); st.badges = null; }
     }
 
+    // The page's main map is normally `map`; if the page has several Leaflet maps, use the one with the largest area
+    function biggestMap(w, first) {
+      var best = first, bestArea = 0;
+      try {
+        var r0 = first.getContainer().getBoundingClientRect();
+        bestArea = r0.width * r0.height;
+        Object.keys(w).forEach(function (k) {
+          var v;
+          try { v = w[k]; } catch (e) { return; }
+          if (v && v !== first && w.L && v instanceof w.L.Map) {
+            var r = v.getContainer().getBoundingClientRect(), a = r.width * r.height;
+            if (a > bestArea * 1.2) { bestArea = a; best = v; }
+          }
+        });
+      } catch (e) {}
+      return best;
+    }
+
     function prepareEmbeddedPlate(fr) {
       var fr0 = fr, tries = 0;
       (function look() {
         if (swipeState.frame !== fr) return;
         var w = null, bm = null;
         try { w = fr.contentWindow; bm = w && w.map; } catch (e) {}
-        if (bm && w.L && bm instanceof w.L.Map) { ready(w, bm); return; }
+        if (bm && w.L && bm instanceof w.L.Map) { ready(w, biggestMap(w, bm)); return; }
         if (++tries > 100) { showNotice('The other plate did not finish loading.', 4000); return; }
         swipeState.pollTimer = setTimeout(look, 150);
       })();
@@ -1250,15 +1269,16 @@
         // ---- exact registration ----
         // Both maps are compared in the same screen frame (this map's box = the frame). Where the other map's box really
         // sits and how big it is gets measured, so the same landmark always lands on the same screen pixel on both sides.
+        var corr = L.point(0, 0);             // measured leftover shift (screen pixels) between the two maps, see refine()
         function boxOffset() { var r = cEl.getBoundingClientRect(); return L.point(r.left, r.top); }
         function setB(latlng, zoom) {                              // latlng at the middle of the frame, on map B
           bm.setView(latlng, zoom, { animate: false });
           var cB = bm.getSize().divideBy(2);
-          var want = map.getSize().divideBy(2).subtract(boxOffset());
+          var want = map.getSize().divideBy(2).subtract(boxOffset()).add(corr);
           var dxy = cB.subtract(want);
           if (Math.abs(dxy.x) > 0.5 || Math.abs(dxy.y) > 0.5) bm.panBy(dxy, { animate: false });
         }
-        function middleOfB() { return bm.containerPointToLatLng(map.getSize().divideBy(2).subtract(boxOffset())); }
+        function middleOfB() { return bm.containerPointToLatLng(map.getSize().divideBy(2).subtract(boxOffset()).add(corr)); }
 
         // One side leads, the other follows. If the follower cannot reach the same zoom, the leader is brought to the
         // follower's zoom, so the two maps never show different scales.
@@ -1316,9 +1336,57 @@
             ro.observe(container);
           }
         } catch (e) { ro = null; }
-        swipeState.sync = { toB: toB, toA: onBMove, bm: bm, ro: ro };
+        // ---- measured check (the final word) ----
+        // Compare where the very same map tiles (same zoom, column, row) really are on the screen on both sides, and move
+        // the other plate by whatever difference is left. This does not depend on how either page is laid out.
+        function median(a) { a = a.slice().sort(function (x, y) { return x - y; }); return a[Math.floor(a.length / 2)]; }
+        function collectTiles(m, LL, ox, oy) {
+          var out = {};
+          try {
+            m.eachLayer(function (l) {
+              if (!(l instanceof LL.TileLayer) || l._bmsUnderlay || !l._tiles) return;
+              var o = l.options, ts = l.getTileSize();
+              if (!ts || ts.x !== 256 || (o.zoomOffset || 0) !== 0 || o.tms) return;
+              for (var k in l._tiles) {
+                var t = l._tiles[k];
+                if (!t || !t.el || !t.coords || t.coords.z !== l._tileZoom || !t.el.complete || !t.el.naturalWidth) continue;
+                var r = t.el.getBoundingClientRect();
+                if (r.width < 8) continue;
+                out[t.coords.z + ':' + t.coords.x + ':' + t.coords.y] = { x: r.left - ox, y: r.top - oy, w: r.width };
+              }
+            });
+          } catch (e) {}
+          return out;
+        }
+        var refineRuns = 0, refineTimer = null, warnedScale = false;
+        function refine() {
+          if (swipeState.frame !== fr0 || !swipeState.sync) return;
+          var cr = container.getBoundingClientRect();
+          var ta = collectTiles(map, L, cr.left + container.clientLeft, cr.top + container.clientTop);
+          var tb = collectTiles(bm, w.L, 0, 0);
+          var dx = [], dy = [], ratio = [];
+          Object.keys(ta).forEach(function (k) { if (tb[k]) { dx.push(ta[k].x - tb[k].x); dy.push(ta[k].y - tb[k].y); ratio.push(ta[k].w / tb[k].w); } });
+          if (!dx.length) return;                                   // no tile in common (yet): nothing to measure
+          var mdx = median(dx), mdy = median(dy), mr = median(ratio);
+          if (!warnedScale && Math.abs(mr - 1) > 0.01) {
+            warnedScale = true;
+            console.warn('[basemap-switcher] compare: the two plates are drawn at different screen scales (x' + mr.toFixed(3) + '); the page of the other plate probably uses CSS zoom.');
+          }
+          if ((Math.abs(mdx) > 0.4 || Math.abs(mdy) > 0.4) && refineRuns < 8 && Math.abs(mdx) < 3000 && Math.abs(mdy) < 3000) {
+            refineRuns++;
+            corr = corr.add(L.point(mdx, mdy));
+            console.info('[basemap-switcher] compare: other plate was ' + mdx.toFixed(1) + ',' + mdy.toFixed(1) + ' px off on screen (' + dx.length + ' tiles matched); corrected.');
+            toB();
+            scheduleRefine(500);                                    // check again once the move has settled
+          }
+        }
+        function scheduleRefine(ms) { clearTimeout(refineTimer); refineTimer = setTimeout(refine, ms); }
+        map.on('moveend zoomend', function () { if (swipeState.frame === fr0) { refineRuns = Math.min(refineRuns, 4); scheduleRefine(450); } });
+
+        swipeState.sync = { toB: toB, toA: onBMove, bm: bm, ro: ro, stopRefine: function () { clearTimeout(refineTimer); } };
         toB();
         swipeUpdate();
+        [600, 1500, 3000, 5500].forEach(function (ms) { setTimeout(function () { if (swipeState.frame === fr0) refine(); }, ms); });
       }
     }
 
@@ -1652,7 +1720,11 @@
         function fsRefresh() {
           trayHook(isFs());
           if (isFs()) L.DomUtil.addClass(container, 'bms-fs'); else L.DomUtil.removeClass(container, 'bms-fs');
-          if (swipeState.on) swipeFillSelect();
+          if (!isFs() && swipeState.on && swipeState.frame) {            // plates are compared in full screen only: close it cleanly
+            stopSwipe();
+            hidePanel();
+            showNotice('Plate comparison closed. It is available in full screen.', 4000);
+          } else if (swipeState.on) swipeFillSelect();
           fsBtn.innerHTML = (isFs() ? ICON_FS_OFF : ICON_FS_ON) + '<span>' + (isFs() ? 'Exit full screen' : 'Full screen') + '</span>';
           fsBtn.title = isFs() ? 'Return to the normal page view (Esc)' : 'Full screen: the map together with its layers panel';
           setTimeout(function () { map.invalidateSize(); }, 150);
@@ -2222,7 +2294,7 @@
       }
       later(fillMap, 60);
       later(fillMap, 600);
-      window.dispatchEvent(new Event('resize'));
+      map.invalidateSize();
 
       var handle = document.createElement('button');
       handle.type = 'button';
@@ -2283,12 +2355,11 @@
           if (handle.parentNode) handle.parentNode.removeChild(handle);
           for (var i = undo.length - 1; i >= 0; i--) { try { undo[i](); } catch (e) {} }
           setTimeout(function () { map.invalidateSize(); }, 50);
-          window.dispatchEvent(new Event('resize'));
         }
       };
     }
 
-    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.26)');
+    console.log('[basemap-switcher] Basemaps, imagery comparison and measuring tools added (v3.27)');
   }
 
   function start() {
