@@ -233,6 +233,8 @@
       '.bms-panel-btns button{font:500 12px system-ui,sans-serif;padding:4px 11px;cursor:pointer;color:var(--bms-text);' +
       'background:var(--bms-bg2);border:1px solid var(--bms-line);border-radius:6px;}' +
       '.bms-panel-btns button:hover{border-color:var(--bms-accent);color:var(--bms-accent-text);}' +
+      '.bms-sw-box{width:260px;max-width:calc(50% - 16px);}.bms-sw-box select{width:100%;}' +
+      '.bms-sw-box-right{left:auto;right:10px;}' +
       '.bms-res{margin-top:6px;padding-top:6px;border-top:1px dashed var(--bms-line);}' +
 
       '@media (max-height:480px){.bms-tools-menu button{padding:7px 12px 7px 10px;}}' +
@@ -1485,7 +1487,7 @@
     }
 
     function syncLeftSelect() {
-      var sel = panelBody.querySelector('#bms-sw-left');
+      var sel = container.querySelector('#bms-sw-left');
       if (sel) sel.value = currentBaseName();
     }
 
@@ -1544,7 +1546,7 @@
     }
 
     function swipeFillSelect() {
-      var leftSel = panelBody.querySelector('#bms-sw-left');
+      var leftSel = container.querySelector('#bms-sw-left');
       if (leftSel) {
         leftSel.innerHTML = '';
         [''].concat(Object.keys(baseRegistry)).forEach(function (n) {
@@ -1555,7 +1557,7 @@
         });
         syncLeftSelect();
       }
-      var sel = panelBody.querySelector('#bms-sw');
+      var sel = container.querySelector('#bms-sw');
       if (!sel) return;
       var keep = sel.value;
       sel.innerHTML = '';
@@ -1582,6 +1584,21 @@
       }
       sel.value = keep || 'Esri World Imagery';
       if (!sel.value) sel.selectedIndex = 0;
+    }
+
+    // One box per side: its own map picker, the drag hint and a Stop button
+    function swipeBox(side, title, selectId) {
+      var box = L.DomUtil.create('div', 'bms-panel bms-sw-box bms-sw-box-' + side, container);
+      L.DomEvent.disableClickPropagation(box);
+      L.DomEvent.disableScrollPropagation(box);
+      L.DomUtil.create('div', 'bms-panel-title', box).textContent = title;
+      L.DomUtil.create('div', 'bms-panel-body', box).innerHTML =
+        '<select id="' + selectId + '" aria-label="' + title + '"></select><br><small>Drag the white bar to compare.</small>';
+      var stop = L.DomUtil.create('button', '', L.DomUtil.create('div', 'bms-panel-btns', box));
+      stop.type = 'button';
+      stop.textContent = 'Stop';
+      stop.onclick = function () { stopSwipe(); };
+      return box;
     }
 
     function startSwipe() {
@@ -1611,15 +1628,13 @@
 
       map.on('move zoom resize', swipeUpdate);
 
-      showPanel('Swipe compare',
-        'Left side: <select id="bms-sw-left"></select><br>Right side: ' +
-        '<select id="bms-sw"></select><br><small>Drag the white bar. Wayback years appear once the layer list has loaded. In full screen the other map plates are listed too.</small>',
-        [{ label: 'Stop', fn: function () { stopSwipe(); hidePanel(); } }]);
+      hidePanel();                          // close any other tool's box
+      swipeState.boxes = [swipeBox('left', 'Left map', 'bms-sw-left'), swipeBox('right', 'Right map', 'bms-sw')];
       swipeFillSelect();
-      var leftSel = panelBody.querySelector('#bms-sw-left');
+      var leftSel = container.querySelector('#bms-sw-left');
       leftSel.onchange = function () { setLeftBase(leftSel.value); };
       map.on('layeradd layerremove', syncLeftSelect);
-      var sel = panelBody.querySelector('#bms-sw');
+      var sel = container.querySelector('#bms-sw');
       sel.onchange = function () { swipeSetLayer(sel.value); };
       swipeSetLayer(sel.value);
       loadWayback().then(function () { if (swipeState.on) swipeFillSelect(); });
@@ -1634,6 +1649,8 @@
       clearSwipePlate();
       if (swipeState.div && swipeState.div.parentNode) swipeState.div.parentNode.removeChild(swipeState.div);
       swipeState.div = null;
+      (swipeState.boxes || []).forEach(function (b) { if (b.parentNode) b.parentNode.removeChild(b); });
+      swipeState.boxes = null;
       map.dragging.enable();
       setActive(null);
     }
