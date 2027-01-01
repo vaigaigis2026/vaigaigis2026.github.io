@@ -1222,6 +1222,7 @@
       }
       if (st.frame && st.frame.parentNode) st.frame.parentNode.removeChild(st.frame);
       st.frame = null;
+      if (st.badgeTimer) { clearInterval(st.badgeTimer); st.badgeTimer = null; }
       if (st.badges) { st.badges.forEach(function (b) { if (b.parentNode) b.parentNode.removeChild(b); }); st.badges = null; }
     }
 
@@ -1462,6 +1463,46 @@
       }
     }
 
+    // ---- names of the maps being compared ----
+    // The basemap currently shown on this map ('' = the plate's own map)
+    function currentBaseName() {
+      var names = Object.keys(baseRegistry);
+      for (var i = 0; i < names.length; i++) {
+        if (map.hasLayer(baseRegistry[names[i]])) return names[i];
+      }
+      return '';
+    }
+    map._bmsBaseName = currentBaseName;      // read by the other plate when two plates are compared
+
+    function setLeftBase(name) {
+      var next = baseRegistry[name];
+      if (!next) return;
+      Object.keys(baseRegistry).forEach(function (n) {
+        if (n !== name && map.hasLayer(baseRegistry[n])) map.removeLayer(baseRegistry[n]);
+      });
+      if (!map.hasLayer(next)) map.addLayer(next);      // the layer control ticks it by itself
+      swipeUpdate();
+    }
+
+    function syncLeftSelect() {
+      var sel = panelBody.querySelector('#bms-sw-left');
+      if (sel) sel.value = currentBaseName();
+    }
+
+    function updatePlateBadges() {
+      var st = swipeState;
+      if (!st.badges || !st.frame) return;
+      var other = '';
+      try {
+        var m = st.frame.contentWindow.__BMS_MAP__;
+        if (m && m._bmsBaseName) other = m._bmsBaseName() || 'Plate\u2019s own map';
+      } catch (e) {}
+      var left = st.leftTitle + ' \u00b7 ' + (currentBaseName() || 'Plate\u2019s own map');
+      var right = st.rightTitle + (other ? ' \u00b7 ' + other : '');
+      if (st.badges[0].textContent !== left) st.badges[0].textContent = left;
+      if (st.badges[1].textContent !== right) st.badges[1].textContent = right;
+    }
+
     function swipeSetPlate(slug) {
       var p = plateBySlug(slug);
       if (!p || !p.file) { showNotice('This plate cannot be shown beside another one.', 3500); return; }
@@ -1474,11 +1515,13 @@
       var left = document.createElement('div'), right = document.createElement('div');
       left.className = 'bms-plate-badge bms-badge-left';
       right.className = 'bms-plate-badge bms-badge-right';
-      left.textContent = cur ? 'Plate ' + cur.n + ' — ' + cur.title : 'This plate';
-      right.textContent = 'Plate ' + p.n + ' — ' + p.title;
+      swipeState.leftTitle = cur ? 'Plate ' + cur.n + ' — ' + cur.title : 'This plate';
+      swipeState.rightTitle = 'Plate ' + p.n + ' — ' + p.title;
       container.appendChild(left);
       container.appendChild(right);
       swipeState.badges = [left, right];
+      updatePlateBadges();
+      swipeState.badgeTimer = setInterval(updatePlateBadges, 500);
       fr.addEventListener('load', function () { prepareEmbeddedPlate(fr); });
       fr.src = plateUrl(p);
       swipeUpdate();
@@ -1501,6 +1544,17 @@
     }
 
     function swipeFillSelect() {
+      var leftSel = panelBody.querySelector('#bms-sw-left');
+      if (leftSel) {
+        leftSel.innerHTML = '';
+        [''].concat(Object.keys(baseRegistry)).forEach(function (n) {
+          if (!n && currentBaseName()) return;      // "own map" is listed only while it is showing
+          var o = document.createElement('option');
+          o.value = n; o.textContent = n || 'Plate\u2019s own map';
+          leftSel.appendChild(o);
+        });
+        syncLeftSelect();
+      }
       var sel = panelBody.querySelector('#bms-sw');
       if (!sel) return;
       var keep = sel.value;
@@ -1558,10 +1612,13 @@
       map.on('move zoom resize', swipeUpdate);
 
       showPanel('Swipe compare',
-        'Left side: the map currently shown (this plate, with the basemap selected in the layer control).<br>Right side: ' +
+        'Left side: <select id="bms-sw-left"></select><br>Right side: ' +
         '<select id="bms-sw"></select><br><small>Drag the white bar. Wayback years appear once the layer list has loaded. In full screen the other map plates are listed too.</small>',
         [{ label: 'Stop', fn: function () { stopSwipe(); hidePanel(); } }]);
       swipeFillSelect();
+      var leftSel = panelBody.querySelector('#bms-sw-left');
+      leftSel.onchange = function () { setLeftBase(leftSel.value); };
+      map.on('layeradd layerremove', syncLeftSelect);
       var sel = panelBody.querySelector('#bms-sw');
       sel.onchange = function () { swipeSetLayer(sel.value); };
       swipeSetLayer(sel.value);
@@ -1572,6 +1629,7 @@
       if (!swipeState.on) return;
       swipeState.on = false;
       map.off('move zoom resize', swipeUpdate);
+      map.off('layeradd layerremove', syncLeftSelect);
       if (swipeState.layer) { map.removeLayer(swipeState.layer); swipeState.layer = null; }
       clearSwipePlate();
       if (swipeState.div && swipeState.div.parentNode) swipeState.div.parentNode.removeChild(swipeState.div);
